@@ -33,6 +33,15 @@ redundancy that covers the edge cases:
 In the UI the tag distinguishes the collections; every session has its own URL
 (`/ui/session/<id>`), so two runs open in two browser tabs.
 
+## Comparing with and without accumulated context
+
+Two tags separate the runs, but by default both still start from the same
+`~/.claude`: global `CLAUDE.md`, auto-memory, history, plugins and user MCP
+servers are in *both* arms. `claude-spy --new <tag>` starts the run from an
+empty `CLAUDE_CONFIG_DIR` instead, so the only difference between the two
+collections is the user-level context itself — see
+[installation](installation.md#--new-a-session-with-no-memory).
+
 ## See also
 
 - [Hooks](hooks.md) — the `AGENTSPY_TAG` channel.

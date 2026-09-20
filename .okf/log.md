@@ -8,6 +8,7 @@
 * **Update**: [frontend](/components/frontend.md) — the dashboard's "Context per round trip" chart is scoped to the featured session: it used to draw one line per top-level session in the store (39 dimmed lines on the live DB, invariant across selections, and both axes scaled on them); now the other sessions are opt-in behind a "compare with other sessions" checkbox, as `CumulativeChart` already did, and the scales follow the shown series only.
 
 ## 2026-09-18
+* **Update**: [Run tagging](/design/run-tagging.md) — `claude-spy --new` (install scripts and [installation docs](../docs/installation.md)) starts the clean arm of a comparison from an empty `CLAUDE_CONFIG_DIR`: no memory, history, user settings, local plugins or user MCP servers, with the credentials copied over and the wizard/trust/marketplace prompts pre-answered. Documented the one leak verified on 2.1.276: under `$HOME` the user `CLAUDE.md` returns as the project file of an ancestor directory.
 * **Update**: Prices realigned with the Anthropic list — the tier no longer follows from the family alone, so `pricing.ts` gets a `VERSIONED` list of regexes on the model id ahead of the family table ([token accounting](/design/token-accounting.md), [frontend](/components/frontend.md)). Three corrections: fable/mythos are their own tier ($10/$50, no longer priced as opus), with the cache read at 0.025×input on 5.1 (the only exception to the 0.1× rule) and 0.1× on 5; sonnet 5 drops to $2/$10 (cache read 0.2), while sonnet 4.x keeps $3/$15.
 
 ## 2026-07-31
