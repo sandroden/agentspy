@@ -1,0 +1,302 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "agentspy — il giro completo di un round trip",
+    "output": "docs/diagrams/agentspy-round-trip.html",
+    "viewBox": [
+      1080,
+      570
+    ],
+    "column_fit": "spread",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "apertura-turno",
+        "label": "Apertura del turno",
+        "focus": [
+          "dev",
+          "cc",
+          "hook",
+          "coll"
+        ],
+        "note": "Il prompt apre un turno: l'hook lo dichiara al collector prima della chiamata al modello."
+      },
+      {
+        "id": "chiamata-modello",
+        "label": "Chiamata al modello",
+        "focus": [
+          "cc",
+          "proxy",
+          "api"
+        ],
+        "note": "Il contesto intero viaggia a ogni chiamata: è il body che il proxy cattura."
+      },
+      {
+        "id": "cattura",
+        "label": "Cattura e correlazione",
+        "focus": [
+          "proxy",
+          "coll",
+          "ui"
+        ],
+        "note": "Risposta ricostruita dallo stream SSE, assegnata a sessione e turno, mostrata live."
+      }
+    ]
+  },
+  "participants": [
+    {
+      "id": "dev",
+      "type": "external",
+      "label": "Sviluppatore",
+      "sublabel": "prompt nel terminale"
+    },
+    {
+      "id": "cc",
+      "type": "frontend",
+      "label": "Claude Code",
+      "sublabel": "assembla il contesto"
+    },
+    {
+      "id": "hook",
+      "type": "backend",
+      "label": "hook script",
+      "sublabel": "agentspy_hook.py"
+    },
+    {
+      "id": "proxy",
+      "type": "backend",
+      "label": "agentspy proxy",
+      "sublabel": "ProxyForwarder"
+    },
+    {
+      "id": "api",
+      "type": "external",
+      "label": "Anthropic API",
+      "sublabel": "api.anthropic.com"
+    },
+    {
+      "id": "coll",
+      "type": "backend",
+      "label": "Collector",
+      "sublabel": "Correlator + SQLite"
+    },
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "UI agentspy",
+      "sublabel": "timeline e gauge"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 226,
+      "label": "Apertura del turno"
+    },
+    {
+      "from": 236,
+      "to": 306,
+      "label": "Chiamata al modello"
+    },
+    {
+      "from": 318,
+      "to": 392,
+      "label": "Cattura e correlazione"
+    },
+    {
+      "from": 396,
+      "to": 490,
+      "label": "Giro successivo"
+    }
+  ],
+  "messages": [
+    {
+      "id": "prompt",
+      "from": "dev",
+      "to": "cc",
+      "y": 160,
+      "label": "prompt",
+      "variant": "default"
+    },
+    {
+      "id": "hook-prompt",
+      "from": "cc",
+      "to": "hook",
+      "y": 188,
+      "label": "UserPromptSubmit",
+      "variant": "dashed"
+    },
+    {
+      "id": "ingest-prompt",
+      "from": "hook",
+      "to": "coll",
+      "y": 216,
+      "label": "POST /ingest/hook: turno +1",
+      "variant": "dashed",
+      "note": "Confine di turno autoritativo: senza hook resta l'euristica sul testo."
+    },
+    {
+      "id": "request",
+      "from": "cc",
+      "to": "proxy",
+      "y": 244,
+      "label": "POST /v1/messages: system + tools + CLAUDE.md + storia",
+      "variant": "emphasis",
+      "note": "Il contesto intero riparte a ogni chiamata: l'API non conserva la conversazione, la prompt cache riusa solo il prefisso già visto."
+    },
+    {
+      "id": "forward",
+      "from": "proxy",
+      "to": "api",
+      "y": 272,
+      "label": "forward trasparente",
+      "variant": "default"
+    },
+    {
+      "id": "sse",
+      "from": "api",
+      "to": "proxy",
+      "y": 300,
+      "label": "stream SSE + usage",
+      "variant": "return"
+    },
+    {
+      "id": "response",
+      "from": "proxy",
+      "to": "cc",
+      "y": 328,
+      "label": "risposta: testo, thinking, tool_use",
+      "variant": "return"
+    },
+    {
+      "id": "record",
+      "from": "proxy",
+      "to": "coll",
+      "y": 356,
+      "label": "round trip -> sessione, turno, subagent",
+      "variant": "default",
+      "note": "Fuori dal percorso critico: un errore di cattura non rompe il round trip. Header sensibili redatti prima di persistere su agentspy.db."
+    },
+    {
+      "id": "live",
+      "from": "coll",
+      "to": "ui",
+      "y": 384,
+      "label": "WS /ws live, REST /api/* per il replay",
+      "variant": "default"
+    },
+    {
+      "id": "hook-tool",
+      "from": "cc",
+      "to": "hook",
+      "y": 400,
+      "label": "PreToolUse (tool_use_id)",
+      "variant": "dashed"
+    },
+    {
+      "id": "join",
+      "from": "hook",
+      "to": "coll",
+      "y": 428,
+      "label": "tool_use_id: aggancia il traffico",
+      "variant": "dashed",
+      "note": "Il traffico del proxy non porta session_id: questo è il legame più forte."
+    },
+    {
+      "id": "next",
+      "from": "cc",
+      "to": "proxy",
+      "y": 456,
+      "label": "giro n+1: stesso contesto + tool_result",
+      "variant": "emphasis"
+    },
+    {
+      "id": "read",
+      "from": "ui",
+      "to": "dev",
+      "y": 484,
+      "label": "riempimento contesto, token, costo",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "cc",
+      "from": 155,
+      "to": 480,
+      "type": "frontend"
+    },
+    {
+      "participant": "hook",
+      "from": 183,
+      "to": 221,
+      "type": "backend"
+    },
+    {
+      "participant": "hook",
+      "from": 395,
+      "to": 433,
+      "type": "backend"
+    },
+    {
+      "participant": "proxy",
+      "from": 239,
+      "to": 361,
+      "type": "backend"
+    },
+    {
+      "participant": "api",
+      "from": 267,
+      "to": 305,
+      "type": "external"
+    },
+    {
+      "participant": "coll",
+      "from": 211,
+      "to": 227,
+      "type": "backend"
+    },
+    {
+      "participant": "coll",
+      "from": 351,
+      "to": 445,
+      "type": "backend"
+    },
+    {
+      "participant": "ui",
+      "from": 379,
+      "to": 489,
+      "type": "frontend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Il contesto viaggia intero",
+      "items": [
+        "Ogni chiamata rispedisce system, tools, CLAUDE.md e storia",
+        "Il modello non ricorda nulla fra un round trip e il successivo",
+        "Il body catturato dal proxy è il materiale del corso"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Perché servono gli hook",
+      "items": [
+        "UserPromptSubmit segna il confine di turno reale",
+        "PreToolUse porta session_id e tool_use_id",
+        "Senza hook: sessioni sintetiche e turni euristici"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Cosa vede l'aula",
+      "items": [
+        "Il contesto che cresce round trip dopo round trip",
+        "Cache read e cache write, token letti e riscritti",
+        "Token e costo per turno, sessione e subagent"
+      ]
+    }
+  ]
+}

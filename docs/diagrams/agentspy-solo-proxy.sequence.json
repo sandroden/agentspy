@@ -1,0 +1,227 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "agentspy — il giro minimo: basta il proxy",
+    "output": "docs/diagrams/agentspy-solo-proxy.html",
+    "viewBox": [
+      1080,
+      480
+    ],
+    "column_fit": "spread",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "andata",
+        "label": "Andata",
+        "focus": [
+          "dev",
+          "cc",
+          "proxy",
+          "api"
+        ],
+        "note": "Il prompt diventa una richiesta che porta con sé tutto il contesto."
+      },
+      {
+        "id": "ritorno",
+        "label": "Ritorno e cattura",
+        "focus": [
+          "api",
+          "proxy",
+          "cc",
+          "ui"
+        ],
+        "note": "La risposta torna in streaming; il proxy la ricostruisce e la mostra."
+      },
+      {
+        "id": "giro-dopo",
+        "label": "Il giro successivo",
+        "focus": [
+          "cc",
+          "proxy",
+          "ui",
+          "dev"
+        ],
+        "note": "Il giro seguente rispedisce lo stesso contesto più il risultato dello strumento."
+      }
+    ]
+  },
+  "participants": [
+    {
+      "id": "dev",
+      "type": "external",
+      "label": "Sviluppatore",
+      "sublabel": "prompt nel terminale"
+    },
+    {
+      "id": "cc",
+      "type": "frontend",
+      "label": "Claude Code",
+      "sublabel": "assembla il contesto"
+    },
+    {
+      "id": "proxy",
+      "type": "backend",
+      "label": "agentspy",
+      "sublabel": "proxy su :8082"
+    },
+    {
+      "id": "api",
+      "type": "external",
+      "label": "Anthropic API",
+      "sublabel": "api.anthropic.com"
+    },
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "UI agentspy",
+      "sublabel": "timeline e gauge"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 210,
+      "label": "Il prompt diventa richiesta"
+    },
+    {
+      "from": 214,
+      "to": 274,
+      "label": "Andata e ritorno col modello"
+    },
+    {
+      "from": 278,
+      "to": 338,
+      "label": "Risposta e cattura"
+    },
+    {
+      "from": 342,
+      "to": 394,
+      "label": "Giro successivo"
+    }
+  ],
+  "messages": [
+    {
+      "id": "prompt",
+      "from": "dev",
+      "to": "cc",
+      "y": 160,
+      "label": "prompt",
+      "variant": "default"
+    },
+    {
+      "id": "request",
+      "from": "cc",
+      "to": "proxy",
+      "y": 192,
+      "label": "POST /v1/messages: system + tools + CLAUDE.md + storia",
+      "variant": "emphasis",
+      "note": "Il contesto intero riparte a ogni chiamata: l'API non conserva la conversazione."
+    },
+    {
+      "id": "forward",
+      "from": "proxy",
+      "to": "api",
+      "y": 224,
+      "label": "forward trasparente",
+      "variant": "default",
+      "note": "Una sola variabile d'ambiente: ANTHROPIC_BASE_URL punta ad agentspy."
+    },
+    {
+      "id": "sse",
+      "from": "api",
+      "to": "proxy",
+      "y": 256,
+      "label": "stream SSE + usage",
+      "variant": "return"
+    },
+    {
+      "id": "response",
+      "from": "proxy",
+      "to": "cc",
+      "y": 288,
+      "label": "risposta: testo, thinking, tool_use",
+      "variant": "return"
+    },
+    {
+      "id": "capture",
+      "from": "proxy",
+      "to": "ui",
+      "y": 320,
+      "label": "round trip catturato: body + token",
+      "variant": "default",
+      "note": "Richiesta e risposta ricostruite dallo stream, con i token esatti del giro."
+    },
+    {
+      "id": "next",
+      "from": "cc",
+      "to": "proxy",
+      "y": 352,
+      "label": "giro n+1: stesso contesto + tool_result",
+      "variant": "emphasis"
+    },
+    {
+      "id": "read",
+      "from": "ui",
+      "to": "dev",
+      "y": 384,
+      "label": "il contesto che cresce, token, costo",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "cc",
+      "from": 155,
+      "to": 380,
+      "type": "frontend"
+    },
+    {
+      "participant": "proxy",
+      "from": 187,
+      "to": 325,
+      "type": "backend"
+    },
+    {
+      "participant": "api",
+      "from": 219,
+      "to": 261,
+      "type": "external"
+    },
+    {
+      "participant": "ui",
+      "from": 315,
+      "to": 389,
+      "type": "frontend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Basta una variabile",
+      "items": [
+        "ANTHROPIC_BASE_URL punta ad agentspy invece che all'API",
+        "Claude Code non cambia: il proxy inoltra tutto così com'è",
+        "Ogni giro completo viene registrato mentre passa"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Il contesto viaggia intero",
+      "items": [
+        "Ogni chiamata rispedisce system, tools, CLAUDE.md e storia",
+        "Il modello non ricorda nulla fra un giro e il successivo",
+        "Il body che passa nel proxy è il materiale del corso"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Cosa si vede già così",
+      "items": [
+        "Quanti token entrano ed escono a ogni giro",
+        "Cache read e cache write, token letti e riscritti",
+        "Il contesto che cresce e il costo che ne segue"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,390 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "agentspy — struttura interna: agenti diversi, protocolli diversi",
+    "output": "docs/diagrams/agentspy-struttura-interna.html",
+    "viewBox": [
+      1080,
+      540
+    ],
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "canale-proxy",
+        "label": "Canale proxy",
+        "focus": [
+          "cc",
+          "oc",
+          "proxy",
+          "providers",
+          "upstream"
+        ],
+        "note": "Il traffico del modello attraversa il proxy: il provider sa leggere quel protocollo."
+      },
+      {
+        "id": "canale-hook",
+        "label": "Canale hook e MCP",
+        "focus": [
+          "cc",
+          "oc",
+          "mcp",
+          "ingest",
+          "runtimes"
+        ],
+        "note": "Gli eventi dell'agente arrivano al collector già nel formato neutro dell'ingest API."
+      },
+      {
+        "id": "due-assi",
+        "label": "I due assi",
+        "focus": [
+          "providers",
+          "runtimes",
+          "corr"
+        ],
+        "note": "providers/ isola il protocollo, runtimes/ isola le convenzioni dell'agente."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "cc",
+      "type": "frontend",
+      "label": "Claude Code",
+      "sublabel": "hook script Python",
+      "pos": [
+        40,
+        100
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "oc",
+      "type": "frontend",
+      "label": "opencode",
+      "sublabel": "plugin JS",
+      "pos": [
+        40,
+        210
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "mcp",
+      "type": "backend",
+      "label": "MCP wrapper",
+      "sublabel": "relay stdio JSON-RPC",
+      "pos": [
+        40,
+        330
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "proxy",
+      "type": "backend",
+      "label": "ProxyForwarder",
+      "sublabel": "trasporto puro",
+      "tag": "ANTHROPIC_BASE_URL",
+      "pos": [
+        280,
+        100
+      ],
+      "size": [
+        160,
+        60
+      ]
+    },
+    {
+      "id": "ingest",
+      "type": "backend",
+      "label": "ingest.py",
+      "sublabel": "/ingest/hook, /ingest/mcp",
+      "pos": [
+        280,
+        330
+      ],
+      "size": [
+        160,
+        60
+      ]
+    },
+    {
+      "id": "upstream",
+      "type": "external",
+      "label": "Upstream LLM",
+      "sublabel": "Anthropic, OpenRouter, Moonshot",
+      "tag": "AGENTSPY_UPSTREAM",
+      "pos": [
+        570,
+        20
+      ],
+      "size": [
+        170,
+        60
+      ]
+    },
+    {
+      "id": "providers",
+      "type": "backend",
+      "label": "providers/",
+      "sublabel": "protocollo wire",
+      "tag": "AGENTSPY_PROVIDER",
+      "pos": [
+        570,
+        94
+      ],
+      "size": [
+        170,
+        72
+      ]
+    },
+    {
+      "id": "runtimes",
+      "type": "backend",
+      "label": "runtimes/",
+      "sublabel": "convenzioni agente",
+      "tag": "AGENTSPY_RUNTIME",
+      "pos": [
+        570,
+        324
+      ],
+      "size": [
+        170,
+        72
+      ]
+    },
+    {
+      "id": "corr",
+      "type": "backend",
+      "label": "correlate.py",
+      "sublabel": "sessione, turno, subagent",
+      "pos": [
+        860,
+        190
+      ],
+      "size": [
+        170,
+        72
+      ]
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "store.py",
+      "sublabel": "SQLite agentspy.db",
+      "pos": [
+        860,
+        330
+      ],
+      "size": [
+        170,
+        60
+      ]
+    },
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "Frontend Vue 3",
+      "sublabel": "timeline, gauge, costi",
+      "pos": [
+        860,
+        450
+      ],
+      "size": [
+        170,
+        60
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Processo unico Starlette :8082",
+      "wraps": [
+        "proxy",
+        "ingest",
+        "providers",
+        "runtimes",
+        "corr",
+        "store"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "cc-proxy",
+      "from": "cc",
+      "to": "proxy",
+      "label": "traffico modello",
+      "variant": "emphasis"
+    },
+    {
+      "id": "oc-proxy",
+      "from": "oc",
+      "to": "proxy",
+      "fromSide": "left",
+      "toSide": "top",
+      "via": [
+        [
+          15,
+          240
+        ],
+        [
+          15,
+          52
+        ],
+        [
+          360,
+          52
+        ]
+      ]
+    },
+    {
+      "id": "cc-ingest",
+      "from": "cc",
+      "to": "ingest",
+      "label": "hook",
+      "variant": "dashed",
+      "via": [
+        [
+          200,
+          130
+        ],
+        [
+          200,
+          360
+        ]
+      ],
+      "labelDy": -60
+    },
+    {
+      "id": "oc-ingest",
+      "from": "oc",
+      "to": "ingest",
+      "variant": "dashed",
+      "via": [
+        [
+          228,
+          240
+        ],
+        [
+          228,
+          360
+        ]
+      ]
+    },
+    {
+      "id": "mcp-ingest",
+      "from": "mcp",
+      "to": "ingest",
+      "label": "JSON-RPC",
+      "variant": "dashed",
+      "labelDy": 30
+    },
+    {
+      "id": "proxy-upstream",
+      "from": "proxy",
+      "to": "upstream",
+      "label": "forward",
+      "variant": "emphasis"
+    },
+    {
+      "id": "proxy-providers",
+      "from": "proxy",
+      "to": "providers",
+      "label": "body + SSE",
+      "labelDy": 26
+    },
+    {
+      "id": "providers-corr",
+      "from": "providers",
+      "to": "corr",
+      "label": "modello neutro",
+      "via": [
+        [
+          945,
+          130
+        ]
+      ],
+      "fromSide": "right",
+      "toSide": "top"
+    },
+    {
+      "id": "ingest-runtimes",
+      "from": "ingest",
+      "to": "runtimes",
+      "label": "eventi neutri",
+      "variant": "dashed"
+    },
+    {
+      "id": "runtimes-corr",
+      "from": "runtimes",
+      "to": "corr",
+      "label": "riconosce gli hook",
+      "via": [
+        [
+          800,
+          360
+        ],
+        [
+          800,
+          226
+        ]
+      ]
+    },
+    {
+      "id": "corr-store",
+      "from": "corr",
+      "to": "store",
+      "label": "assegna e persiste",
+      "labelDy": 24
+    },
+    {
+      "id": "store-ui",
+      "from": "store",
+      "to": "ui",
+      "label": "REST + WS",
+      "variant": "emphasis",
+      "labelDy": 24
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Due assi indipendenti",
+      "items": [
+        "providers/ isola il protocollo wire del modello",
+        "runtimes/ isola le convenzioni dell'agente",
+        "Un'istanza = un upstream e una combinazione"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Modello neutro",
+      "items": [
+        "Blocchi e usage nella forma della Messages API",
+        "Un nuovo provider traduce in questo modello",
+        "Il body grezzo resta persistito com'era sul filo"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Dove passano i confini",
+      "items": [
+        "Il runtime riconosce i nomi degli hook, non i campi",
+        "I campi neutri li produce lo script o il plugin lato agente",
+        "Il frontend resta Claude-centrico"
+      ]
+    }
+  ]
+}

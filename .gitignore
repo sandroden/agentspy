@@ -34,3 +34,6 @@ hooks.json
 
 # local MCP configs with absolute paths (--mcp-config)
 *.local.json
+
+# archify visual-check evidence (regenerable, not deliverables)
+docs/diagrams/*.visual-check.*
