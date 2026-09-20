@@ -4,7 +4,9 @@ title: SQLite schema (agentspy.db)
 description: Two tables — sessions and events — with full JSON payloads and indexed columns for the timeline.
 resource: server/agentspy_server/store.py
 tags: [database, sqlite, schema]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 SQLite in WAL mode, a single shared connection with `threading.Lock`;

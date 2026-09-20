@@ -4,7 +4,7 @@ title: Frontend (Vue 3)
 description: Interactive UI for live and replay — dashboard, vertical timeline by turn, context-fill and a tabbed detail panel.
 resource: frontend/src
 tags: [frontend, vue, vite, pinia, typescript]
-timestamp: 2026-09-21T00:00:00Z
+generated: { by: codex/gpt-6, at: 2026-09-21T00:00:00Z }
 ---
 
 Stack: **Vue 3 + Vite + TypeScript + Pinia + vue-router**, no chart

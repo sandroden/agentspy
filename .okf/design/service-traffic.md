@@ -3,7 +3,9 @@ type: Design Note
 title: Recognizing CLI service traffic
 description: The CLI spends model calls on its own machinery (safety, suggestions, titles, probes); each kind is told apart by discriminants read off the live DB, and named in the session title.
 tags: [service, sessions, recognition, teaching]
-timestamp: 2026-07-31T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-31T00:00:00Z
 ---
 
 A synthetic session bound to a real parent is not a conversation: it is the

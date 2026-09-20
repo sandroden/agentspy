@@ -3,7 +3,9 @@ type: Runbook
 title: Quickstart
 description: How to start the collector, route Claude Code through the proxy and open the UI.
 tags: [runbook, getting-started]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 > User-facing install instructions live in

@@ -1,6 +1,7 @@
 # Bundle Update Log
 
 ## 2026-09-21
+* **Migration**: bundle migrated from OKF v0.1 to **v0.2** with `okf_validate --migrate`: `timestamp` hoisted to `generated: { by, at }` on all 22 concepts (`by: process:okf-migrate`, since the author of pre-v0.2 content is not recoverable — those concepts read as `unverified`), `okf_version` bumped in the root index. Left as they were: the prose `# Citations` sections of [architecture](/architecture.md), [opencode plugin](/components/opencode-plugin.md), [adapter layers](/design/adapter-layers.md) and [decisions](/design/decisions.md) — they cite a removed PLAN.md and conversations, not linkable sources, so there is nothing to lift into `sources`.
 * **Fix**: [frontend](/components/frontend.md) — separate explicit session selection from background timeline loading: a WebSocket reconnect no longer replaces the dashboard selection with the last opened timeline. Regression tests also check refreshed events and preservation of the paused playhead.
 
 ## 2026-09-20

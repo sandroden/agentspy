@@ -3,7 +3,9 @@ type: Design Note
 title: Collection tags to compare strategies
 description: A tag crosses both proxy (header) and hooks (env) to tell different runs apart in the UI — the mechanism for the educational comparison between strategies.
 tags: [tag, comparison, teaching]
-timestamp: 2026-09-18T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-09-18T00:00:00Z
 ---
 
 A central educational goal of the project: comparing how the context is

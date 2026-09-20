@@ -3,7 +3,9 @@ type: Runbook
 title: Agent × provider matrix — all setup variants
 description: How to route the Claude Code/opencode × Anthropic/GLM-via-OpenRouter combinations through agentspy, what changes in each and what it takes to add new ones.
 tags: [runbook, provider, runtime, openrouter, opencode, glm, kimi, moonshot]
-timestamp: 2026-07-16T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-16T00:00:00Z
 ---
 
 The rule that governs everything (see [adapter layers](/design/adapter-layers.md)):

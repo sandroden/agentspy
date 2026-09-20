@@ -3,7 +3,9 @@ type: Design
 title: Adapter layers — provider and agent runtime
 description: Two axes of specialization (providers/ for the LLM protocol, runtimes/ for the coding-agent conventions) behind which all of the backend's Anthropic/Claude Code knowledge is confined.
 tags: [design, extensibility, provider, runtime]
-timestamp: 2026-07-16T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-16T00:00:00Z
 ---
 
 The backend's coupling to "Claude Code talking to Anthropic" lives on two

@@ -4,7 +4,9 @@ title: REST API (/api/*)
 description: Read-only REST endpoints used by the frontend for replay and lazy detail.
 resource: server/agentspy_server/api.py
 tags: [api, rest, backend]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 Served by the [collector server](/components/collector-server.md) on

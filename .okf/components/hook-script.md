@@ -4,7 +4,9 @@ title: Hook script (agentspy_hook.py)
 description: Fire-and-forget hook script that forwards Claude Code hook payloads to the collector; provides real session_ids and turn boundaries.
 resource: hooks/agentspy_hook.py
 tags: [hooks, claude-code, python]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 Pure stdlib Python script (only `urllib`, no heavy dependencies). Reads

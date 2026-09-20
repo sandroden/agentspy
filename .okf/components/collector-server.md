@@ -4,7 +4,9 @@ title: Collector server (agentspy_server)
 description: Single Starlette+uvicorn process assembling proxy, ingest, SQLite store, REST/WS API and static UI on port 8082.
 resource: server/agentspy_server
 tags: [backend, python, starlette, uv]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 Python package `agentspy_server` (uv project, hatchling, Python ≥3.11).

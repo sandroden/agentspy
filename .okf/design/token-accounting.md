@@ -3,7 +3,9 @@ type: Design Note
 title: Token accounting and cost estimation
 description: Real usage from the API response for the totals; char/4 estimate for the per-component breakdown; educational pricing per model family and per cache TTL.
 tags: [token, usage, costs, cache]
-timestamp: 2026-09-18T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-09-18T00:00:00Z
 ---
 
 Two levels of precision, deliberate:

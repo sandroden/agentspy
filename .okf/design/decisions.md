@@ -3,7 +3,9 @@ type: Decision Record
 title: Architectural decisions (2026-07-07)
 description: Decisions taken with Sandro at the start of the project — stack, storage, timeline UX — and things explicitly deferred.
 tags: [decisions, architecture]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 Decisions taken with Sandro on 2026-07-07 (source: the original project

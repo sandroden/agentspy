@@ -4,7 +4,9 @@ title: Ingest API (/ingest/*)
 description: Ingestion endpoints for Claude Code hook events and the MCP wrapper.
 resource: server/agentspy_server/ingest.py
 tags: [api, ingest, hooks, mcp]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 Two POST endpoints on the [collector server](/components/collector-server.md).

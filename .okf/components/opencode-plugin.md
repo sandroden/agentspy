@@ -4,7 +4,9 @@ title: opencode plugin (hooks/opencode)
 description: JS plugin for opencode that translates the runtime's native events into the neutral ingest API format; counterpart of the Claude Code hook script.
 resource: hooks/opencode
 tags: [opencode, plugin, hooks, ingest]
-timestamp: 2026-07-16T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-16T00:00:00Z
 ---
 
 The opencode counterpart of the Claude Code

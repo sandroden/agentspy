@@ -4,7 +4,9 @@ title: MCP wrapper (agentspy_mcp_wrapper.py)
 description: Transparent stdio relay that spies on the JSON-RPC between Claude Code and a real MCP server and forwards it to the collector.
 resource: mcp/agentspy_mcp_wrapper.py
 tags: [mcp, json-rpc, python]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 Launches the real MCP server command (after `--`) as a subprocess and

@@ -3,7 +3,9 @@ type: Architecture
 title: agentspy architecture
 description: Single Starlette process acting as transparent proxy, collector and UI server, with three composable observation channels.
 tags: [architecture, proxy, collector]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 agentspy is an educational tool to spy on and visualize, in real time,

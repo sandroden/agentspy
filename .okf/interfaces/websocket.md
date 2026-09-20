@@ -4,7 +4,9 @@ title: WebSocket (/ws)
 description: Live server→client channel for sessions and events; the client reconnects with backoff.
 resource: server/agentspy_server/ws.py
 tags: [api, websocket, live]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 A **server→client only** channel managed by `ConnectionManager` in the

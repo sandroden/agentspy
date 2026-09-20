@@ -3,7 +3,9 @@ type: Design Note
 title: Skill and slash-command recognition
 description: How agentspy detects and quantifies skill usage in data it already captures — tool badge, turn trigger and a measure of the injected context.
 tags: [skill, commands, context, teaching]
-timestamp: 2026-07-08T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-08T00:00:00Z
 ---
 
 A skill leaves traces in the data agentspy already captures, at three

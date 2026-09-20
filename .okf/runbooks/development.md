@@ -3,7 +3,9 @@ type: Runbook
 title: Development and testing
 description: Commands for backend tests, MCP wrapper tests and frontend development/build.
 tags: [runbook, development, test]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 > The user-facing development guide is

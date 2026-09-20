@@ -4,7 +4,9 @@ title: Traffic ↔ session correlation
 description: How the proxy round trips (without a session_id) are assigned to sessions, turns and subagents — the most delicate part of the backend.
 resource: server/agentspy_server/correlate.py
 tags: [correlation, sessions, subagents]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 The traffic that crosses the proxy carries no `session_id`: the

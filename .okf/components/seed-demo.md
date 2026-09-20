@@ -4,7 +4,9 @@ title: Seed demo (seed_demo.py)
 description: Generates a demo DB to explore the UI without real traffic or token consumption.
 resource: scripts/seed_demo.py
 tags: [demo, tooling]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 Imports `Store` and `analyze_request_body` from `agentspy_server` (adds

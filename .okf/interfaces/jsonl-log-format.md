@@ -4,7 +4,9 @@ title: JSONL format of the standalone proxy logs
 description: One JSON record per line for each round trip, captured back then by the standalone prototype (now removed); the files in logs/ remain as test fixtures.
 resource: logs/
 tags: [jsonl, log, data-format]
-timestamp: 2026-07-07T00:00:00Z
+generated:
+  by: process:okf-migrate
+  at: 2026-07-07T00:00:00Z
 ---
 
 Produced back then by the standalone prototype `agentspy_proxy.py`
