@@ -106,6 +106,8 @@ watch(
 /**
  * Chart series: the top-level sessions plus the descendants of the featured
  * family (dashed), so sub-agent work is visible next to the orchestrator's.
+ * The charts draw the featured family only; the other top-level sessions are
+ * behind each chart's "compare with other sessions" checkbox.
  */
 const series = computed(() => {
   const out = topLevelSessions.value.map((s) => ({
@@ -228,9 +230,9 @@ function scrollToSubagents() {
           <div class="panel-head">
             <h2>Context per round trip</h2>
             <p class="panel-sub">
-              How many tokens travel on each call. Each line is a session (dashed = a sub-agent
-              belonging to the featured family); the green markers are round trips opened by one of
-              your prompts. The red line is the featured model's context window (200k or 1M).
+              How many tokens travel on each call. The solid line is the featured session (dashed =
+              a sub-agent belonging to its family); the green markers are round trips opened by one
+              of your prompts. The red line is the featured model's context window (200k or 1M).
             </p>
           </div>
           <ContextChart :series="series" :user-prompt-turns="userPromptTurns" @jump="jumpToEvent" />

@@ -1,10 +1,13 @@
 <script setup lang="ts">
 /**
- * "Context per round trip": one polyline per top-level session. Y = tokens in
- * context (input + cache_read + cache_write), X = round-trip index. The
- * featured session is in accent and thicker, the others dimmed. Green markers
- * on round trips triggered by a user prompt (featured only). Clicking a
- * point jumps to the Timeline, paused on that exact round trip.
+ * "Context per round trip": the featured session (accent, thicker) plus the
+ * descendants of its family (dashed). Y = tokens in context (input +
+ * cache_read + cache_write), X = round-trip index. The other top-level
+ * sessions are opt-in ("compare with other sessions", dimmed): both scales are
+ * computed on the shown series only, so an unrelated long session cannot
+ * squash the featured one. Green markers on round trips triggered by a user
+ * prompt (featured only). Clicking a point jumps to the Timeline, paused on
+ * that exact round trip.
  */
 import { computed, ref } from 'vue'
 import type { Session, StatsItem } from '../../types'
@@ -48,12 +51,24 @@ function contextTokens(s: StatsItem): number {
   return s.input_tokens + s.cache_read_tokens + s.cache_write_tokens
 }
 
+const showOthers = ref(false)
+
+/** The featured session and its family's subagents are always visible; other
+ * top-level sessions only show up with the checkbox. */
+const shownSeries = computed(() =>
+  props.series.filter((s) => s.featured || s.subagent || showOthers.value)
+)
+
+const hasOthers = computed(() =>
+  props.series.some((s) => !s.featured && !s.subagent && s.stats.length > 0)
+)
+
 const maxIndex = computed(() =>
-  Math.max(0, ...props.series.map((s) => s.stats.length - 1))
+  Math.max(0, ...shownSeries.value.map((s) => s.stats.length - 1))
 )
 
 const maxReal = computed(() =>
-  Math.max(1, ...props.series.flatMap((s) => s.stats.map(contextTokens)))
+  Math.max(1, ...shownSeries.value.flatMap((s) => s.stats.map(contextTokens)))
 )
 
 const showLimit = computed(() => maxReal.value > LIMIT_VISIBLE_THRESHOLD.value)
@@ -99,7 +114,7 @@ const subagentPalette = ['#2fb5a0', '#4fb0d8', '#b08ad6', '#d8a04f']
 const seriesViews = computed<SeriesView[]>(() => {
   let attIdx = 0
   let subIdx = 0
-  const views = props.series.map((s): SeriesView => {
+  const views = shownSeries.value.map((s): SeriesView => {
     const featured = s.featured
     const color = featured
       ? 'var(--c-user)'
@@ -176,7 +191,7 @@ function onLeave() {
   tooltip.value.show = false
 }
 
-const hasData = computed(() => props.series.some((s) => s.stats.length > 0))
+const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0))
 </script>
 
 <template>
@@ -185,6 +200,13 @@ const hasData = computed(() => props.series.some((s) => s.stats.length > 0))
       No round trips to show yet: open or start a session to see how context grows.
     </p>
     <template v-else>
+      <div v-if="hasOthers" class="controls">
+        <label class="toggle">
+          <input v-model="showOthers" type="checkbox" />
+          compare with other sessions
+        </label>
+      </div>
+
       <svg :viewBox="`0 0 ${width} ${height}`" :height="height" width="100%" role="img">
         <!-- grid + Y labels -->
         <g class="axis">
@@ -275,6 +297,21 @@ const hasData = computed(() => props.series.some((s) => s.stats.length > 0))
   color: var(--muted);
   font-style: italic;
   padding: 1.5rem 0;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-bottom: 0.4rem;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
 }
 
 .grid {
