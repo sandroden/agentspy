@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * "Context per round trip": the featured session (accent, thicker) plus the
- * descendants of its family (dashed). Y = tokens in context (input +
+ * sessions it spawned (dashed). Y = tokens in context (input +
  * cache_read + cache_write), X = round-trip index. The other top-level
  * sessions are opt-in ("compare with other sessions", dimmed): both scales are
  * computed on the shown series only, so an unrelated long session cannot
@@ -19,7 +19,7 @@ interface Series {
   session: Session
   stats: StatsItem[]
   featured: boolean
-  /** true for descendants of the featured family: dashed line. */
+  /** true for descendants of the featured session: dashed line. */
   subagent?: boolean
 }
 
@@ -53,7 +53,7 @@ function contextTokens(s: StatsItem): number {
 
 const showOthers = ref(false)
 
-/** The featured session and its family's subagents are always visible; other
+/** The featured session and its own subagents are always visible; other
  * top-level sessions only show up with the checkbox. */
 const shownSeries = computed(() =>
   props.series.filter((s) => s.featured || s.subagent || showOthers.value)

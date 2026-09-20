@@ -16,7 +16,7 @@ interface Series {
   session: Session
   stats: StatsItem[]
   featured: boolean
-  /** descendants of the featured family: always visible, dashed. */
+  /** descendants of the featured session: always visible, dashed. */
   subagent?: boolean
 }
 
@@ -49,7 +49,7 @@ function cumulativeOf(stats: StatsItem[]): number[] {
   return out
 }
 
-/** The featured session and its family's subagents are always visible; other
+/** The featured session and its own subagents are always visible; other
  * top-level sessions only show up with the checkbox. */
 const shownSeries = computed(() =>
   props.series.filter(

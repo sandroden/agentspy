@@ -53,17 +53,6 @@ function descendantsOf(id: string): Session[] {
   return out
 }
 
-/** Top-level ancestor, walking up the parent chain. */
-function rootAncestorOf(id: string): string {
-  let cur = id
-  let parent = spy.sessions[cur]?.parent_session_id ?? null
-  while (parent) {
-    cur = parent
-    parent = spy.sessions[cur]?.parent_session_id ?? null
-  }
-  return cur
-}
-
 // -- featured session ----------------------------------------------------
 // Lives in the store (featuredSessionId): so a sidebar click while already on
 // the dashboard can change it without navigating, and it survives route
@@ -104,10 +93,13 @@ watch(
 )
 
 /**
- * Chart series: the top-level sessions plus the descendants of the featured
- * family (dashed), so sub-agent work is visible next to the orchestrator's.
- * The charts draw the featured family only; the other top-level sessions are
- * behind each chart's "compare with other sessions" checkbox.
+ * Chart series: the top-level sessions plus the featured session's own
+ * descendants (dashed), so sub-agent work is visible next to the orchestrator's.
+ * The charts draw the featured session and its descendants only; the other
+ * top-level sessions are behind each chart's "compare with other sessions"
+ * checkbox. The scope is the same `descendantsOf(featured)` used by
+ * `subagents` (MetricCards, SubagentBars): featuring a sub-agent shows that
+ * sub-agent and whatever IT spawned — not its parent, not its siblings.
  */
 const series = computed(() => {
   const out = topLevelSessions.value.map((s) => ({
@@ -116,12 +108,18 @@ const series = computed(() => {
     featured: s.id === featuredId.value,
     subagent: false,
   }))
-  if (featuredId.value) {
-    for (const d of descendantsOf(rootAncestorOf(featuredId.value))) {
+  const id = featuredId.value
+  if (id) {
+    const self = spy.sessions[id]
+    // A featured sub-agent is not among the top-level ones: add it explicitly.
+    if (self?.parent_session_id) {
+      out.push({ session: self, stats: spy.statsBySession[id] ?? [], featured: true, subagent: true })
+    }
+    for (const d of descendantsOf(id)) {
       out.push({
         session: d,
         stats: spy.statsBySession[d.id] ?? [],
-        featured: d.id === featuredId.value,
+        featured: false,
         subagent: true,
       })
     }
@@ -231,7 +229,7 @@ function scrollToSubagents() {
             <h2>Context per round trip</h2>
             <p class="panel-sub">
               How many tokens travel on each call. The solid line is the featured session (dashed =
-              a sub-agent belonging to its family); the green markers are round trips opened by one
+              a sub-agent it spawned); the green markers are round trips opened by one
               of your prompts. The red line is the featured model's context window (200k or 1M).
             </p>
           </div>

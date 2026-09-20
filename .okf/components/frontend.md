@@ -72,8 +72,11 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   `CumulativeChart` (token integral with drag selection), `SubagentBars`.
   **Everything is scoped to the featured session**: the two line charts
   (`ContextChart`, `CumulativeChart`) receive one series per top-level
-  session plus the featured family's descendants, but draw only the
-  featured one (solid) and its descendants (dashed); the other top-level
+  session plus the featured session's own descendants, but draw only the
+  featured one (solid) and its descendants (dashed) — the same
+  `descendantsOf(featured)` scope as `MetricCards` and `SubagentBars`, so
+  featuring a sub-agent shows it and what *it* spawned, not its parent or
+  its siblings (they used to come in via the root ancestor); the other top-level
   sessions are opt-in behind each chart's "compare with other sessions"
   checkbox (default off), and both axes are scaled on the shown series
   only — an unrelated 300k-token session must not squash the featured one.
