@@ -219,21 +219,25 @@ export const useSpyStore = defineStore('spy', () => {
     })
   }
 
+  /** Select a session explicitly, then load its timeline. */
+  async function openSession(id: string) {
+    featuredSessionId.value = id
+    await loadSession(id)
+  }
+
   /**
-   * Opens (or reloads) a session and loads its events/stats.
+   * Loads events/stats without changing the user's selected session.
    *
    * `preservePlayback` (used by the reconnection reload) keeps the current
    * live/cursor state instead of jumping to the live edge: a background reload
    * while the user is paused on a round trip must not strip them off it.
    */
-  async function openSession(id: string, preservePlayback = false) {
+  async function loadSession(id: string, preservePlayback = false) {
     const seq = ++openSeq
     const switching = currentSessionId.value !== id
     // Remember the round trip the user is paused on, to restore it after reload.
     const anchorId = preservePlayback ? (events.value[cursor.value]?.id ?? null) : null
     currentSessionId.value = id
-    // Opening a session in the timeline selects it for the dashboard too.
-    featuredSessionId.value = id
     unseenCounts.value = { ...unseenCounts.value, [id]: 0 }
     // Switching session clears immediately: a WS 'event' arriving during the
     // await lands (via onWsMessage → insertEventSorted, since currentSessionId
@@ -280,7 +284,7 @@ export const useSpyStore = defineStore('spy', () => {
       // from the timeline forever (only the sidebar badge would update).
       // preservePlayback keeps a paused user on their round trip.
       if (helloSeen && currentSessionId.value) {
-        void openSession(currentSessionId.value, true)
+        void loadSession(currentSessionId.value, true)
       }
       helloSeen = true
       return
@@ -300,7 +304,7 @@ export const useSpyStore = defineStore('spy', () => {
         void fetchSessions().then((list) => {
           replaceSessions(list)
           if (sessions.value[msg.id]) {
-            void openSession(msg.id)
+            void loadSession(msg.id)
           } else {
             currentSessionId.value = null
             events.value = []

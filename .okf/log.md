@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-09-21
+* **Fix**: [frontend](/components/frontend.md) — separate explicit session selection from background timeline loading: a WebSocket reconnect no longer replaces the dashboard selection with the last opened timeline. Regression tests also check refreshed events and preservation of the paused playhead.
+
 ## 2026-09-20
 * **Update**: [frontend](/components/frontend.md) — one session selection common to both views: `openSession` now writes `featuredSessionId` too and the Timeline/Dashboard toggle reads it first, so the two views can no longer drift apart (open A, pick B on the dashboard, land back on A).
 * **Update**: [frontend](/components/frontend.md) — dashboard line charts scoped to `descendantsOf(featured)` instead of the whole family from the root ancestor: featuring a sub-agent no longer drags its siblings in, and the scope matches `MetricCards` / `SubagentBars`.

@@ -4,7 +4,7 @@ title: Frontend (Vue 3)
 description: Interactive UI for live and replay — dashboard, vertical timeline by turn, context-fill and a tabbed detail panel.
 resource: frontend/src
 tags: [frontend, vue, vite, pinia, typescript]
-timestamp: 2026-09-20T00:00:00Z
+timestamp: 2026-09-21T00:00:00Z
 ---
 
 Stack: **Vue 3 + Vite + TypeScript + Pinia + vue-router**, no chart
@@ -140,6 +140,12 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   `openSession`, so opening A in the timeline charts A on the dashboard,
   and picking B on the dashboard opens B on the way back;
   `currentSessionId` only means "what the timeline has loaded".
+  `openSession` selects the session explicitly and delegates data loading
+  to the private `loadSession`. Background reloads (WebSocket reconnect
+  and session refresh) call `loadSession` directly, so refreshing the last
+  timeline cannot replace a newer dashboard selection. Reconnect still
+  refreshes the events/stats and preserves a paused playhead. Store tests
+  cover both selection and playback across a reconnect.
   In the dashboard, clicking a row does not navigate: it
   features the session in the charts. In the footer, the "?" (quick start
   modal) and ⚙️ Customize (light/dark theme) buttons.
