@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-09-20
+* **Update**: [frontend](/components/frontend.md) — one session selection common to both views: `openSession` now writes `featuredSessionId` too and the Timeline/Dashboard toggle reads it first, so the two views can no longer drift apart (open A, pick B on the dashboard, land back on A).
+
 ## 2026-09-19
 * **Update**: [frontend](/components/frontend.md) — the dashboard's "Context per round trip" chart is scoped to the featured session: it used to draw one line per top-level session in the store (39 dimmed lines on the live DB, invariant across selections, and both axes scaled on them); now the other sessions are opt-in behind a "compare with other sessions" checkbox, as `CumulativeChart` already did, and the scales follow the shown series only.
 

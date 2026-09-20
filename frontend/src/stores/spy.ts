@@ -26,8 +26,10 @@ export const useSpyStore = defineStore('spy', () => {
   // -- state ------------------------------------------------------------
   const sessions = ref<Record<string, Session>>({})
   const currentSessionId = ref<string | null>(null)
-  /** "featured" session in the dashboard; kept in the store so the sidebar
-   * can set it without changing route when already on the dashboard. */
+  /** The session the user selected, common to both views: the dashboard charts
+   * it, and the Timeline/Dashboard toggle carries it across. Written by a
+   * sidebar click on the dashboard (no route change) and by `openSession`;
+   * `currentSessionId` is only "what the timeline has loaded". */
   const featuredSessionId = ref<string | null>(null)
   /** events of the open session, sorted by ascending ts_start. */
   const events = ref<EventSummary[]>([])
@@ -230,6 +232,8 @@ export const useSpyStore = defineStore('spy', () => {
     // Remember the round trip the user is paused on, to restore it after reload.
     const anchorId = preservePlayback ? (events.value[cursor.value]?.id ?? null) : null
     currentSessionId.value = id
+    // Opening a session in the timeline selects it for the dashboard too.
+    featuredSessionId.value = id
     unseenCounts.value = { ...unseenCounts.value, [id]: 0 }
     // Switching session clears immediately: a WS 'event' arriving during the
     // await lands (via onWsMessage → insertEventSorted, since currentSessionId

@@ -4,7 +4,7 @@ title: Frontend (Vue 3)
 description: Interactive UI for live and replay — dashboard, vertical timeline by turn, context-fill and a tabbed detail panel.
 resource: frontend/src
 tags: [frontend, vue, vite, pinia, typescript]
-timestamp: 2026-09-19T00:00:00Z
+timestamp: 2026-09-20T00:00:00Z
 ---
 
 Stack: **Vue 3 + Vite + TypeScript + Pinia + vue-router**, no chart
@@ -130,9 +130,14 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   vivid while the session runs, gray once the Stop has arrived (no more
   LIVE chip). Plus the unseen badge. The toggle between the two views
   (`ViewToggle`, "🕐 Timeline | 📊 Dashboard") lives in the central
-  area's `SessionHeader`: on "Timeline" it returns to the last opened
-  session (`currentSessionId`, fallback `featuredSessionId`, disabled if
-  both are null). In the dashboard, clicking a row does not navigate: it
+  area's `SessionHeader`: on "Timeline" it opens the selected session
+  (`featuredSessionId`, fallback `currentSessionId`, disabled if both are
+  null). The selection is **one and common to both views**:
+  `featuredSessionId` is written by the dashboard sidebar click and by
+  `openSession`, so opening A in the timeline charts A on the dashboard,
+  and picking B on the dashboard opens B on the way back;
+  `currentSessionId` only means "what the timeline has loaded".
+  In the dashboard, clicking a row does not navigate: it
   features the session in the charts. In the footer, the "?" (quick start
   modal) and ⚙️ Customize (light/dark theme) buttons.
 

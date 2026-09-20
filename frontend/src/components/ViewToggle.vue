@@ -11,8 +11,9 @@ const router = useRouter()
 
 const onDashboard = computed(() => route.path === '/')
 
-/** Timeline destination: the session currently open, or failing that the one featured on the charts. */
-const backSessionId = computed(() => spy.currentSessionId ?? spy.featuredSessionId)
+/** Timeline destination: the selected session (the one on the charts), so a
+ * selection made on the dashboard survives the switch. */
+const backSessionId = computed(() => spy.featuredSessionId ?? spy.currentSessionId)
 
 function goTimeline() {
   if (backSessionId.value) router.push(`/session/${backSessionId.value}`)
