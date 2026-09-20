@@ -7,6 +7,9 @@
 ## 2026-09-19
 * **Update**: [frontend](/components/frontend.md) — the dashboard's "Context per round trip" chart is scoped to the featured session: it used to draw one line per top-level session in the store (39 dimmed lines on the live DB, invariant across selections, and both axes scaled on them); now the other sessions are opt-in behind a "compare with other sessions" checkbox, as `CumulativeChart` already did, and the scales follow the shown series only.
 
+## 2026-09-18
+* **Update**: Prices realigned with the Anthropic list — the tier no longer follows from the family alone, so `pricing.ts` gets a `VERSIONED` list of regexes on the model id ahead of the family table ([token accounting](/design/token-accounting.md), [frontend](/components/frontend.md)). Three corrections: fable/mythos are their own tier ($10/$50, no longer priced as opus), with the cache read at 0.025×input on 5.1 (the only exception to the 0.1× rule) and 0.1× on 5; sonnet 5 drops to $2/$10 (cache read 0.2), while sonnet 4.x keeps $3/$15.
+
 ## 2026-07-31
 * **Update**: Artifact reader — clicking a row of "what the context carries along" opens the content as it entered the context (markdown rendered via markdown-it, images inline, tools as JSON), read on demand from the new `GET /api/events/{id}/artifact` ([REST API](/interfaces/rest-api.md)); on the runtime side the concrete `extract_artifact_content` next to the light inventory ([adapter layers](/design/adapter-layers.md), [frontend](/components/frontend.md)). The badge keeps the jump to the round trip of first appearance.
 

@@ -3,7 +3,7 @@ type: Design Note
 title: Token accounting and cost estimation
 description: Real usage from the API response for the totals; char/4 estimate for the per-component breakdown; educational pricing per model family and per cache TTL.
 tags: [token, usage, costs, cache]
-timestamp: 2026-07-28T00:00:00Z
+timestamp: 2026-09-18T00:00:00Z
 ---
 
 Two levels of precision, deliberate:
@@ -38,16 +38,38 @@ the cost.
 
 # Cost estimation
 
-`frontend/src/utils/pricing.ts` applies prices per model family
-(educational values in $/Mtoken, not an official price list): opus
-`{in 5, out 25, cache-read 0.5, cache-write 6.25 (5m) / 10 (1h)}`, sonnet
-`{3, 15, 0.3, 3.75 / 6}`, haiku `{1, 5, 0.1, 1.25 / 2}`, fable = opus tier
-(estimate), glm `{0.97, 3.06, 0.18, 0.97 / 0.97}` (OpenRouter rates for
-glm-5.2, 2026-07; cache writes are not billed separately there, so both
-tiers are charged as plain input; the flash variants are overestimated),
-kimi `{3, 15, 0.3, 3 / 3}` (Moonshot kimi-k3 list prices, 2026-07; same
-convention as glm; the K2 variants are approximated at this tier). Only
-real data, no hypothetical projection.
+`frontend/src/utils/pricing.ts` applies prices in $/Mtoken (educational
+values, not an official price list). The family table is the fallback;
+above it a short ordered list of regexes on the model id (`VERSIONED`,
+same approach as `contextSizeFor()`) catches the generations that no
+longer share their family's tier. Rates checked against the Anthropic
+price list on 2026-09-18:
+
+| model | in | out | cache read | write 5m / 1h |
+| --- | --- | --- | --- | --- |
+| opus (4.5→5) | 5 | 25 | 0.5 | 6.25 / 10 |
+| sonnet 5 | 2 | 10 | 0.2 | 2.5 / 4 |
+| sonnet 4.x | 3 | 15 | 0.3 | 3.75 / 6 |
+| haiku 4.5 | 1 | 5 | 0.1 | 1.25 / 2 |
+| fable/mythos 5.1 | 10 | 50 | **0.25** | 12.5 / 20 |
+| fable/mythos 5 | 10 | 50 | 1 | 12.5 / 20 |
+
+The uniform rule "cache read = 0.1×input, write = 1.25× (5m) / 2× (1h)"
+holds everywhere **except the cache read of Fable/Mythos 5.1**, billed at
+0.025×input: on those models a reread costs a fortieth of the input, not
+a tenth, which changes the answer to "is it worth caching" by an order of
+magnitude. Sonnet 5 is a second trap: it is on a cheaper tier ($2/$10)
+than Sonnet 4.x ($3/$15), so the family alone is not enough.
+
+Non-Anthropic gateways, family-level and unverified since 2026-07: glm
+`{0.97, 3.06, 0.18, 0.97 / 0.97}` (OpenRouter rates for glm-5.2; cache
+writes are not billed separately there, so both tiers are charged as
+plain input; the flash variants are overestimated), kimi
+`{3, 15, 0.3, 3 / 3}` (Moonshot kimi-k3 list prices; same convention as
+glm; the K2 variants are approximated at this tier). Retired models
+(Opus 4.1/4 at $15/$75, Haiku 3.5) are not covered: they fall back to
+their family and are underestimated. Only real data, no hypothetical
+projection.
 
 # Aggregation
 

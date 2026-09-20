@@ -22,15 +22,46 @@ export interface Pricing {
   cache_write_1h: number
 }
 
+/**
+ * Per-generation rates, checked against the model id *before* the family
+ * table below — inside the Anthropic families the tiers no longer match by
+ * family alone. Same approach as `contextSizeFor()` in contextGauge.ts.
+ *
+ * Order matters: the more specific id wins (`fable-5-1` before `fable-5`).
+ * Verified against platform.claude.com/docs/en/about-claude/pricing on
+ * 2026-09-18.
+ */
+const VERSIONED: [RegExp, Pricing][] = [
+  // Fable/Mythos 5.1: cache reads are billed at 0.025×input, the only models
+  // that break the otherwise uniform 0.1× rule — $0.25 instead of $1/Mtoken.
+  [
+    /(fable|mythos)-5-1\b/i,
+    { input: 10, output: 50, cache_read: 0.25, cache_write_5m: 12.5, cache_write_1h: 20 },
+  ],
+  // Fable/Mythos 5: same tier as 5.1, but the standard 0.1× cache read.
+  [
+    /(fable|mythos)-5\b/i,
+    { input: 10, output: 50, cache_read: 1, cache_write_5m: 12.5, cache_write_1h: 20 },
+  ],
+  // Sonnet 4.x (4, 4.5, 4.6) stayed on the older $3/$15 tier; Sonnet 5 is
+  // cheaper and falls through to the family row.
+  [
+    /sonnet-4\b/i,
+    { input: 3, output: 15, cache_read: 0.3, cache_write_5m: 3.75, cache_write_1h: 6 },
+  ],
+]
+
 const PRICING: Record<string, Pricing> = {
-  // Opus: reference baseline.
+  // Opus: reference baseline, unchanged from 4.5 to 5.
   opus: { input: 5, output: 25, cache_read: 0.5, cache_write_5m: 6.25, cache_write_1h: 10 },
-  // Sonnet: cache_read = 0.1×input, cache writes 1.25×input (5m) / 2×input (1h).
-  sonnet: { input: 3, output: 15, cache_read: 0.3, cache_write_5m: 3.75, cache_write_1h: 6 },
-  // Haiku: same ratios as sonnet.
+  // Sonnet: the Sonnet 5 tier ($2/$10, introductory at launch and confirmed as
+  // the standard price — the increase to $3/$15 planned for 2026-09-01 was
+  // cancelled). Sonnet 4.x keeps the older tier, see VERSIONED above.
+  sonnet: { input: 2, output: 10, cache_read: 0.2, cache_write_5m: 2.5, cache_write_1h: 4 },
+  // Haiku: cache_read = 0.1×input, cache writes 1.25×input (5m) / 2×input (1h).
   haiku: { input: 1, output: 5, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 },
-  // Fable: pricing not published here; we use the Opus tier as an estimate.
-  fable: { input: 5, output: 25, cache_read: 0.5, cache_write_5m: 6.25, cache_write_1h: 10 },
+  // Fable without a generation in the id: priced as the current one (5.1).
+  fable: { input: 10, output: 50, cache_read: 0.25, cache_write_5m: 12.5, cache_write_1h: 20 },
   // GLM via OpenRouter (z-ai/glm-5.2, 2026-07): input $0.97/M, output $3.06/M,
   // cache read $0.18/M; cache writes are not billed separately there, so we
   // charge them as plain input at both tiers. NB family-level like the others:
@@ -46,6 +77,11 @@ const PRICING: Record<string, Pricing> = {
 const DEFAULT_PRICING: Pricing = PRICING.opus
 
 export function pricingFor(model: string | null | undefined): Pricing {
+  if (model) {
+    for (const [re, pricing] of VERSIONED) {
+      if (re.test(model)) return pricing
+    }
+  }
   return PRICING[modelFamily(model)] ?? DEFAULT_PRICING
 }
 

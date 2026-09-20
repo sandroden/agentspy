@@ -8,8 +8,8 @@ right) drives the cards and charts:
 
 - **Metric cards**: peak context, total tokens consumed ("integral"),
   consumption/peak ratio, user prompts, round trips, subagents with their
-  tokens, API cost estimate (pricing per model family, real data only — no
-  hypothetical projection).
+  tokens, API cost estimate (list prices per model and generation, real data
+  only — no hypothetical projection).
 - **Context per round trip**: one line per session (the highlighted one in
   blue, the others dimmed), green markers on round trips opened by a user
   prompt, red line of the ~200k ceiling when the scale justifies it.

@@ -4,14 +4,30 @@ import type { Usage } from '../types'
 
 describe('pricingFor', () => {
   it('maps each family to its tier', () => {
-    expect(pricingFor('claude-sonnet-5').input).toBe(3)
+    expect(pricingFor('claude-sonnet-5').input).toBe(2)
     expect(pricingFor('claude-haiku-4-5').input).toBe(1)
     expect(pricingFor('claude-opus-4-8').input).toBe(5)
+    expect(pricingFor('claude-fable-5-1').input).toBe(10)
   })
 
-  it('unknown/fable fall back to the opus tier', () => {
+  it('an unknown model falls back to the opus tier', () => {
     expect(pricingFor('gpt-4o')).toEqual(pricingFor('claude-opus-4-8'))
-    expect(pricingFor('claude-fable-5').input).toBe(5)
+  })
+
+  it('separates the sonnet generations: 5 is cheaper than 4.x', () => {
+    expect(pricingFor('claude-sonnet-4-6').input).toBe(3)
+    expect(pricingFor('claude-sonnet-4-6').cache_read).toBe(0.3)
+    expect(pricingFor('claude-sonnet-5').cache_read).toBe(0.2)
+  })
+
+  it('prices fable 5.1 cache reads at 0.025x the input, fable 5 at 0.1x', () => {
+    // the only models that break the uniform 0.1x rule
+    expect(pricingFor('claude-fable-5-1').cache_read).toBe(0.25)
+    expect(pricingFor('claude-mythos-5-1').cache_read).toBe(0.25)
+    expect(pricingFor('claude-fable-5').cache_read).toBe(1)
+    // same base tier either way
+    expect(pricingFor('claude-fable-5').input).toBe(10)
+    expect(pricingFor('claude-fable-5').output).toBe(50)
   })
 
   it('prices the Kimi family off its Moonshot tier', () => {
@@ -38,11 +54,17 @@ describe('estimateCost', () => {
   })
 
   it('scales down for the cheaper sonnet tier', () => {
-    // sonnet: 1000*3 + 200*15 + 10000*0.3 + 500*3.75 = 10875 µ$
-    expect(estimateCost(usage, 'claude-sonnet-5')).toBeCloseTo(0.010875, 9)
+    // sonnet 5: 1000*2 + 200*10 + 10000*0.2 + 500*2.5 = 7250 µ$
+    expect(estimateCost(usage, 'claude-sonnet-5')).toBeCloseTo(0.00725, 9)
     expect(estimateCost(usage, 'claude-sonnet-5')).toBeLessThan(
       estimateCost(usage, 'claude-opus-4-8')
     )
+  })
+
+  it('makes the cheap cache read of fable 5.1 visible against fable 5', () => {
+    // same tier apart from the cache read: 10000 * (1 - 0.25) = 7500 µ$ less
+    const delta = estimateCost(usage, 'claude-fable-5') - estimateCost(usage, 'claude-fable-5-1')
+    expect(delta).toBeCloseTo(0.0075, 9)
   })
 
   it('prices a 1h cache write at twice the input, a 5m one at 1.25x', () => {

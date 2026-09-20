@@ -151,9 +151,12 @@ selection/links.
 
 # Utilities
 
-- `utils/pricing.ts` — API cost estimate per model family (educational
-  values in $/Mtoken; fable = opus tier; glm = OpenRouter rates; kimi =
-  Moonshot rates), with a separate rate per cache-write TTL — see
+- `utils/pricing.ts` — API cost estimate in $/Mtoken (educational values),
+  with a separate rate per cache-write TTL. A family table (opus, sonnet,
+  haiku, fable, glm = OpenRouter rates, kimi = Moonshot rates) plus a
+  `VERSIONED` list of regexes on the model id for the generations that
+  break away from their family: fable/mythos 5.1 (cache read at
+  0.025×input), fable/mythos 5, sonnet 4.x — see
   [token accounting](/design/token-accounting.md).
 - `utils/cache.ts` — `cacheWriteTiers()`: splits `cache_write` into
   5m / 1h / unknown tier. Used by the composition chart, the context-fill
