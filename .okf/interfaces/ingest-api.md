@@ -4,9 +4,7 @@ title: Ingest API (/ingest/*)
 description: Ingestion endpoints for Claude Code hook events and the MCP wrapper.
 resource: server/agentspy_server/ingest.py
 tags: [api, ingest, hooks, mcp]
-generated:
-  by: process:okf-migrate
-  at: 2026-07-07T00:00:00Z
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
 ---
 
 Two POST endpoints on the [collector server](/components/collector-server.md).
@@ -22,7 +20,9 @@ Receives `{ts, tag, payload}` from the
 3. upsert the subagents' child sessions;
 4. close the session on `Stop`/`SubagentStop`;
 5. save the event with `kind='hook'`, `subkind=<hook_event_name>` and
-   broadcast.
+   broadcast: the summary comes from `Store.get_event_summary(event_id)`
+   and the session from `Store.get_sessions(only=session_id)` — one row
+   each, never a re-read of the whole session.
 
 Responds `{ok, event_id, session_id}`.
 

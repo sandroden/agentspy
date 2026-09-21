@@ -534,12 +534,32 @@ class Store:
 
     # -- read side --------------------------------------------------------
 
-    def get_sessions(self) -> list[dict[str, Any]]:
+    def get_sessions(self, only: str | None = None) -> list[dict[str, Any]]:
+        """Sessions with their aggregates. ``only`` restricts the result to that
+        session, and the aggregation over ``events`` to it and its descendants
+        (needed by ``usage_incl_children``): the ingest path broadcasts ONE
+        session per event and must not pay a scan of the whole table each time."""
         with self._lock:
             sessions = [
                 dict(r)
                 for r in self._conn.execute("SELECT * FROM sessions ORDER BY started_at").fetchall()
             ]
+            children: dict[str | None, list[str]] = {}
+            for s in sessions:
+                children.setdefault(s["parent_session_id"], []).append(s["id"])
+
+            def descendants(sid: str) -> list[str]:
+                out = []
+                for c in children.get(sid, []):
+                    out.append(c)
+                    out.extend(descendants(c))
+                return out
+
+            where, params = "", []
+            if only is not None:
+                sessions = [s for s in sessions if s["id"] == only]
+                params = [only, *descendants(only)]
+                where = f" WHERE session_id IN ({','.join('?' for _ in params)})"
             agg_rows = self._conn.execute(
                 # turn_index 0 = pre-turn events (SessionStart, service
                 # traffic): not a user turn, so it must not be counted.
@@ -555,20 +575,10 @@ class Store:
                 # the unknown-tier share, derivable downstream with no extra column
                 " SUM(COALESCE(cache_write_5m_tokens,0)) AS cache_write_5m_tokens,"
                 " SUM(COALESCE(cache_write_1h_tokens,0)) AS cache_write_1h_tokens"
-                " FROM events GROUP BY session_id"
+                f" FROM events{where} GROUP BY session_id",
+                params,
             ).fetchall()
         own_agg = {r["session_id"]: dict(r) for r in agg_rows}
-
-        children: dict[str | None, list[str]] = {}
-        for s in sessions:
-            children.setdefault(s["parent_session_id"], []).append(s["id"])
-
-        def descendants(sid: str) -> list[str]:
-            out = []
-            for c in children.get(sid, []):
-                out.append(c)
-                out.extend(descendants(c))
-            return out
 
         result = []
         for s in sessions:
@@ -656,6 +666,14 @@ class Store:
                 "SELECT * FROM events WHERE session_id=? ORDER BY ts_start", (session_id,)
             ).fetchall()
             return [self._event_summary(r) for r in rows]
+
+    def get_event_summary(self, event_id: int) -> dict[str, Any] | None:
+        """Lightweight summary of ONE event, same shape as the items of
+        ``get_session_events``: what the ingest path broadcasts right after an
+        insert, without re-reading the whole session."""
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+            return self._event_summary(row) if row is not None else None
 
     def get_event(self, event_id: int) -> dict[str, Any] | None:
         """Full event row, with payload and tool_names deserialized."""

@@ -148,14 +148,12 @@ async def _handle_round_trip(app: Starlette, record: dict) -> None:
         payload=record,
     )
 
-    events = await asyncio.to_thread(store.get_session_events, session_id)
-    event_summary = next((e for e in events if e["id"] == event_id), None)
+    event_summary = await asyncio.to_thread(store.get_event_summary, event_id)
     if event_summary:
         await ws_manager.broadcast_event(event_summary)
-    sessions = await asyncio.to_thread(store.get_sessions)
-    this_session = next((s for s in sessions if s["id"] == session_id), None)
-    if this_session:
-        await ws_manager.broadcast_session(this_session)
+    sessions = await asyncio.to_thread(store.get_sessions, session_id)
+    if sessions:
+        await ws_manager.broadcast_session(sessions[0])
 
 
 async def ui_not_built(request: Request) -> Response:

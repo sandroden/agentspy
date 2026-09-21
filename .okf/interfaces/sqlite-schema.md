@@ -4,9 +4,7 @@ title: SQLite schema (agentspy.db)
 description: Two tables — sessions and events — with full JSON payloads and indexed columns for the timeline.
 resource: server/agentspy_server/store.py
 tags: [database, sqlite, schema]
-generated:
-  by: process:okf-migrate
-  at: 2026-07-07T00:00:00Z
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
 ---
 
 SQLite in WAL mode, a single shared connection with `threading.Lock`;
@@ -76,8 +74,15 @@ never flattened to 0 — see [token accounting](/design/token-accounting.md).
 - `reassign_session` — moves the events from a synthetic session to the
   real one and absorbs its metadata (the [correlation](/design/correlation.md)
   merge).
-- `get_sessions` — own usage aggregates + including recursive
-  descendants; counts the turns with `turn_index >= 1`.
+- `get_sessions(only=None)` — own usage aggregates + including recursive
+  descendants; counts the turns with `turn_index >= 1`. With `only=<id>`
+  it returns that session alone and aggregates `events` only for it and
+  its descendants: it is the form used by the ingest path.
+- `get_event_summary(event_id)` — the lightweight summary of ONE event
+  (`WHERE id=?`), same shape as the items of `get_session_events`. The
+  ingest path uses it for the WebSocket broadcast: re-reading the whole
+  session to find the row just inserted cost, on a long session, GBs of
+  deserialized payloads and seconds of lock per ingested event.
 - `get_session_events` / `get_event` / `get_session_stats` — feed the
   [REST API](/interfaces/rest-api.md).
 

@@ -4,9 +4,7 @@ title: Collector server (agentspy_server)
 description: Single Starlette+uvicorn process assembling proxy, ingest, SQLite store, REST/WS API and static UI on port 8082.
 resource: server/agentspy_server
 tags: [backend, python, starlette, uv]
-generated:
-  by: process:okf-migrate
-  at: 2026-07-07T00:00:00Z
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
 ---
 
 Python package `agentspy_server` (uv project, hatchling, Python ≥3.11).
@@ -44,6 +42,11 @@ the Correlator's rehydration window at startup, see
 Only true model calls (`ProviderAdapter.is_model_call`: body with
 `messages` + path ending in `/messages`) are correlated and persisted
 (HEAD, `/v1/models`, `count_tokens` are discarded).
+
+After every insert (`_handle_round_trip()`, `/ingest/hook`, `/ingest/mcp`)
+the WebSocket broadcast reads back ONE event (`Store.get_event_summary`)
+and ONE session (`Store.get_sessions(only=...)`): cost independent of the
+length of the session.
 
 Record emission toward `_handle_round_trip()` is best-effort and off the
 critical path: on the non-streaming path it is fire-and-forget

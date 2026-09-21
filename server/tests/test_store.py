@@ -95,6 +95,56 @@ def test_sessions_aggregate_with_children(tmp_path):
     assert by_id["child"]["usage"]["input_tokens"] == 20
     assert by_id["child"]["usage_incl_children"]["input_tokens"] == 20
     assert by_id["child"]["parent_session_id"] == "parent"
+
+    # `only` = the same item, alone: the ingest path broadcasts one session
+    # per event without aggregating the whole events table
+    store.upsert_session("other", started_at=0.0, ended_at=1.0, live=True)
+    store.insert_event(session_id="other", kind="round_trip", ts_start=0.5, input_tokens=7)
+    assert store.get_sessions("parent") == [by_id["parent"]]
+    assert store.get_sessions("child") == [by_id["child"]]
+    assert store.get_sessions("missing") == []
+    store.close()
+
+
+def test_event_summary_matches_the_session_listing(tmp_path):
+    store = Store(tmp_path / "summary.db")
+    store.upsert_session("s1", started_at=0.0, ended_at=5.0, live=True)
+    ids = [
+        store.insert_event(
+            session_id="s1",
+            kind="hook",
+            subkind="UserPromptSubmit",
+            turn_index=1,
+            ts_start=1.0,
+            ts_end=1.0,
+            payload={"hook_event_name": "UserPromptSubmit", "prompt": "hello"},
+        ),
+        store.insert_event(
+            session_id="s1",
+            kind="round_trip",
+            turn_index=1,
+            ts_start=2.0,
+            ts_end=3.5,
+            model="claude-x",
+            input_tokens=10,
+            tool_names=["Read"],
+            payload={
+                "request": {"body": {"messages": [{"role": "user", "content": "hello"}]}},
+                "response": {
+                    "message": {
+                        "content": [
+                            {"type": "tool_use", "id": "toolu_1", "name": "Read",
+                             "input": {"file_path": "/tmp/a.txt"}}
+                        ]
+                    }
+                },
+            },
+        ),
+    ]
+    listing = {e["id"]: e for e in store.get_session_events("s1")}
+    for event_id in ids:
+        assert store.get_event_summary(event_id) == listing[event_id]
+    assert store.get_event_summary(999_999) is None
     store.close()
 
 
