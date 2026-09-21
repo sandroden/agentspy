@@ -57,9 +57,12 @@ function so that the snapshot is released on return) `Correlator.rehydrate` reco
 essential state of the recently active sessions (window
 `AGENTSPY_REHYDRATE_HOURS`, default 48h): the maximum `turn_index` per
 session, `has_hooks`, `fingerprint_to_session` and
-`tool_use_to_fingerprint` recomputed from the saved payloads (fingerprint
-via `fingerprint_inputs`, the same inputs as live correlation) and the
-`UserPromptSubmit` prompts. The ids are the DEFINITIVE DB ones (post
+`tool_use_to_fingerprint`, and the `UserPromptSubmit` prompts. None of it
+is recomputed from payloads: `rehydration_snapshot` returns, per event,
+the [summary](/interfaces/sqlite-schema.md) persisted at insert —
+`fingerprint` (computed then with `fingerprint_inputs`, the same inputs as
+live correlation), `tool_use_ids` and the whole `prompt` — so a restart
+reads no payload, however large the recent sessions are. The ids are the DEFINITIVE DB ones (post
 merge), so the fingerprints already point to the right session. It is
 best-effort: on failure it logs and starts empty.
 

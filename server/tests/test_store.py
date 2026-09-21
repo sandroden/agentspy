@@ -501,3 +501,157 @@ def test_cache_tier_migration_backfills_split_from_payload(tmp_path):
     assert session["usage"]["cache_write_1h_tokens"] == 8415
     assert session["usage"]["cache_write_5m_tokens"] == 0
     store.close()
+
+
+# -- event summaries ---------------------------------------------------------
+
+_RT_PAYLOAD = {
+    "request": {
+        "headers": {"x-claude-code-session-id": "s1"},
+        "analysis": {"system_chars": 11, "tools": {"chars": 22}, "messages": {"chars": 33}},
+        "body": {"system": "sys", "messages": [{"role": "user", "content": "do it 🙂"}]},
+    },
+    "response": {
+        "message": {
+            "content": [
+                {"type": "tool_use", "id": "toolu_9", "name": "Read",
+                 "input": {"file_path": "/tmp/a.txt"}}
+            ]
+        }
+    },
+}
+
+
+def _summarized_store(path):
+    store = Store(path)
+    store.upsert_session("s1", started_at=0.0, ended_at=9.0, live=True)
+    store.insert_event(
+        session_id="s1", kind="hook", subkind="UserPromptSubmit", turn_index=1,
+        ts_start=1.0, ts_end=1.0,
+        payload={"hook_event_name": "UserPromptSubmit", "prompt": "p" * 500},
+    )
+    store.insert_event(
+        session_id="s1", kind="hook", subkind="PreToolUse", turn_index=1, ts_start=2.0,
+        ts_end=2.0, payload={"tool_name": "Read", "tool_input": {"file_path": "/tmp/a.txt"}},
+    )
+    store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=1, ts_start=3.0, ts_end=4.0,
+        input_tokens=5, tool_names=["Read"], payload=_RT_PAYLOAD,
+    )
+    store.insert_event(session_id="s1", kind="mcp", subkind="srv:tools/call", ts_start=5.0)
+    return store
+
+
+def _summaries(store):
+    return {
+        r["event_id"]: (r["version"], r["summary"])
+        for r in store._conn.execute("SELECT * FROM event_summaries").fetchall()
+    }
+
+
+def test_summary_is_written_at_insert(tmp_path):
+    import json
+
+    from agentspy_server.store import SUMMARY_VERSION
+
+    store = _summarized_store(tmp_path / "sum1.db")
+    rows = _summaries(store)
+    assert len(rows) == 4
+    assert {version for version, _ in rows.values()} == {SUMMARY_VERSION}
+    by_kind = {}
+    for e in store.get_session_events("s1"):
+        by_kind.setdefault(e["subkind"] or e["kind"], json.loads(rows[e["id"]][1]))
+    # the WHOLE prompt (the rehydrated Correlator compares the full text)
+    assert by_kind["UserPromptSubmit"]["prompt"] == "p" * 500
+    assert by_kind["PreToolUse"]["tool_hint"]
+    rt = by_kind["round_trip"]
+    assert rt["tool_use_ids"] == ["toolu_9"]
+    assert rt["fingerprint"]
+    assert (rt["system_chars"], rt["tools_chars"], rt["messages_chars"]) == (11, 22, 33)
+    assert rt["tool_uses"][0]["name"] == "Read"
+    assert "artifacts" in rt
+    store.close()
+
+
+def test_backfill_rebuilds_the_same_summaries_and_is_idempotent(tmp_path):
+    store = _summarized_store(tmp_path / "sum2.db")
+    written_at_insert = _summaries(store)
+    events, stats = store.get_session_events("s1"), store.get_session_stats("s1")
+    snapshot = store.rehydration_snapshot(0.0)
+
+    # a DB recorded before the summaries existed
+    store._conn.execute("DELETE FROM event_summaries")
+    store._conn.commit()
+    counts = store.backfill_summaries()
+    assert counts == {"stale": 4, "summarized": 4, "failed": 0}
+    assert _summaries(store) == written_at_insert
+    assert store.backfill_summaries() == {"stale": 0, "summarized": 0, "failed": 0}
+
+    # ...and the lazy path, in front of the reads, gives the same answers
+    store._conn.execute("DELETE FROM event_summaries")
+    store._conn.commit()
+    assert store.get_session_events("s1") == events
+    store._conn.execute("DELETE FROM event_summaries")
+    store._conn.commit()
+    assert store.get_session_stats("s1") == stats
+    store._conn.execute("DELETE FROM event_summaries")
+    store._conn.commit()
+    assert store.rehydration_snapshot(0.0) == snapshot
+    store.close()
+
+
+def test_backfill_marks_unreadable_payloads_and_outdated_versions(tmp_path):
+    from agentspy_server.store import SUMMARY_VERSION
+
+    store = _summarized_store(tmp_path / "sum3.db")
+    store._conn.execute(
+        "INSERT INTO events (session_id, kind, ts_start, payload) VALUES ('s1','round_trip',6.0,'{oops')"
+    )
+    outdated = store._conn.execute("SELECT MIN(event_id) FROM event_summaries").fetchone()[0]
+    store._conn.execute(
+        "UPDATE event_summaries SET version=?, summary='{}' WHERE event_id=?",
+        (SUMMARY_VERSION - 1, outdated),
+    )
+    store._conn.commit()
+
+    assert store.backfill_summaries() == {"stale": 2, "summarized": 1, "failed": 1}
+    versions = [v for v, _ in _summaries(store).values()]
+    assert versions.count(-SUMMARY_VERSION) == 1
+    # marked, not retried at every read; and the listing survives it
+    assert store.backfill_summaries()["stale"] == 0
+    events = store.get_session_events("s1")
+    assert len(events) == 5
+    assert events[0]["snippet"] == "p" * 160  # the outdated one was rebuilt
+    assert events[-1]["snippet"] == ""
+    store.close()
+
+
+def test_list_reads_never_touch_the_payload(tmp_path):
+    """JSON equality is not enough: what must hold is that the list paths and
+    the rehydration do not READ the payload. `SELECT *` reads it without naming
+    it, so it is refused too."""
+    store = _summarized_store(tmp_path / "sum4.db")
+    event_id = store.get_session_events("s1")[0]["id"]
+
+    statements: list[str] = []
+    store._conn.set_trace_callback(statements.append)
+    store.get_session_events("s1")
+    store.get_session_stats("s1")
+    store.get_event_summary(event_id)
+    store.rehydration_snapshot(0.0)
+    store.get_sessions("s1")
+    store._conn.set_trace_callback(None)
+
+    assert len(statements) >= 9
+    for sql in statements:
+        assert "payload" not in sql.lower(), sql
+        assert "*" not in sql.replace("SELECT * FROM sessions", ""), sql
+    store.close()
+
+
+def test_delete_sessions_removes_the_summaries(tmp_path):
+    store = _summarized_store(tmp_path / "sum5.db")
+    assert len(_summaries(store)) == 4
+    store.delete_sessions(["s1"])
+    assert _summaries(store) == {}
+    store.close()

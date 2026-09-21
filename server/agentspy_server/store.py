@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .correlate import fingerprint, fingerprint_inputs
 from .runtimes import AgentRuntime, get_runtime
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,19 @@ CREATE TABLE IF NOT EXISTS events (
     tool_names TEXT,
     payload TEXT,
     dedup_key TEXT
+);
+
+-- Lightweight summary of an event, derived from its payload ONCE (at insert,
+-- or by the backfill for older rows): the lists (/events, /stats) and the
+-- startup rehydration read this and never the payload. A side table and not a
+-- column of `events`: a column added after `payload` sits behind its overflow
+-- chain (every read walks the whole payload) and filling it rewrites the row.
+CREATE TABLE IF NOT EXISTS event_summaries (
+    event_id INTEGER PRIMARY KEY,
+    -- SUMMARY_VERSION of the code that built it; negative = the payload could
+    -- not be summarized (kept so that it is not retried at every read)
+    version INTEGER NOT NULL,
+    summary TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_session_ts ON events(session_id, ts_start);
@@ -175,6 +189,93 @@ def _tool_uses_from_payload(payload: dict | None, runtime: AgentRuntime) -> list
         return out
     except Exception:
         return []
+
+
+# Version of the shape/rules of `build_summary`. Bump it when the derived fields
+# change (new field, different snippet/artifact rules): rows with another
+# version are rebuilt from the payload, lazily on read or by `agentspy-backfill`.
+SUMMARY_VERSION = 1
+
+# The columns the lists need: an explicit list, never `payload` and never
+# `SELECT *` on the list paths. Known residue: on a DB that got the two tier
+# columns by ALTER TABLE they sit AFTER `payload` in the record, so reading a
+# non-zero tier still walks the payload overflow pages inside SQLite (I/O and
+# ~0.3 s on a 600 MB session, no Python memory). A fresh DB has them before.
+_LIGHT_COLUMNS = (
+    "id", "session_id", "kind", "subkind", "turn_index", "agent_id", "ts_start", "ts_end",
+    "ttfb_s", "model", "status", "stop_reason", "input_tokens", "output_tokens",
+    "cache_read_tokens", "cache_write_tokens", "cache_write_5m_tokens",
+    "cache_write_1h_tokens", "tool_names",
+)
+_LIGHT_SELECT = (
+    "SELECT " + ", ".join(f"e.{c}" for c in _LIGHT_COLUMNS) + ", s.summary AS summary"
+    " FROM events e LEFT JOIN event_summaries s ON s.event_id = e.id"
+)
+_STALE = "(s.version IS NULL OR s.version NOT IN (?, ?))"
+_STALE_PARAMS = (SUMMARY_VERSION, -SUMMARY_VERSION)
+
+
+def build_summary(
+    kind: str, subkind: str | None, payload: dict | None, runtime: AgentRuntime
+) -> dict[str, Any]:
+    """Everything the lists and the rehydration need from a payload, and nothing
+    that lives in a column (``session_id``/``turn_index`` change during
+    correlation — syn → real merge — and stay columns).
+
+    The ONLY place where these fields are derived: used by ``insert_event`` and
+    by the backfill, so a row summarized live and one summarized later agree."""
+    if not isinstance(payload, dict):
+        payload = None
+    summary: dict[str, Any] = {"snippet": _snippet_from_payload(kind, subkind, payload)}
+    if kind == "round_trip":
+        request = (payload or {}).get("request") or {}
+        analysis = request.get("analysis") or {}
+        summary["tool_uses"] = _tool_uses_from_payload(payload, runtime)
+        summary["input_snippet"] = _input_snippet_from_payload(kind, payload, runtime)
+        summary["system_chars"] = analysis.get("system_chars")
+        summary["tools_chars"] = (analysis.get("tools") or {}).get("chars")
+        summary["messages_chars"] = (analysis.get("messages") or {}).get("chars")
+        # Educational inventory of the items that entered the context
+        # (identity + size, never the content).
+        summary["artifacts"] = runtime.extract_artifacts(request.get("body"))
+        # Correlator rehydration: the fingerprint is stored already computed
+        # (same inputs as live correlation), null when there is no user message.
+        system, first_user, session_key, _ = fingerprint_inputs(
+            payload or {}, runtime.session_id_header
+        )
+        summary["fingerprint"] = (
+            fingerprint(system, first_user, session_key) if first_user is not None else None
+        )
+        message = ((payload or {}).get("response") or {}).get("message") or {}
+        summary["tool_use_ids"] = [
+            b["id"]
+            for b in message.get("content", []) or []
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id")
+        ]
+    elif kind == "hook":
+        if runtime.is_tool_call_hook(subkind):
+            summary["tool_hint"] = runtime.tool_hint(
+                (payload or {}).get("tool_name"), (payload or {}).get("tool_input")
+            )
+        # WHOLE prompt, not the snippet: the rehydrated Correlator binds
+        # synthetic sessions to the real one by comparing the full text.
+        if subkind == runtime.hook_user_prompt and isinstance((payload or {}).get("prompt"), str):
+            summary["prompt"] = payload["prompt"]
+    return summary
+
+
+def _summary_row(
+    kind: str, subkind: str | None, payload: dict | None, runtime: AgentRuntime
+) -> tuple[int, str | None]:
+    """(version, summary JSON) for ``event_summaries``; never raises: an event
+    must not be lost, nor a backfill stopped, because its summary failed."""
+    try:
+        return SUMMARY_VERSION, json.dumps(
+            build_summary(kind, subkind, payload, runtime), ensure_ascii=False
+        )
+    except Exception:
+        logger.exception("agentspy: summary failed for a %s event", kind)
+        return -SUMMARY_VERSION, None
 
 
 class Store:
@@ -471,6 +572,11 @@ class Store:
 
             placeholders = ",".join("?" for _ in to_delete)
             self._conn.execute(
+                "DELETE FROM event_summaries WHERE event_id IN"
+                f" (SELECT id FROM events WHERE session_id IN ({placeholders}))",
+                to_delete,
+            )
+            self._conn.execute(
                 f"DELETE FROM events WHERE session_id IN ({placeholders})", to_delete
             )
             self._conn.execute(
@@ -507,6 +613,9 @@ class Store:
         tool_names_json = json.dumps(tool_names or [])
         payload_json = json.dumps(payload, ensure_ascii=False) if payload is not None else None
         dedup_key = _dedup_key(session_id, kind, subkind, ts_start, ts_end, payload_json)
+        # derived here, from the dict already in hand and outside the lock: the
+        # read side will never have to open the payload again
+        summary_version, summary_json = _summary_row(kind, subkind, payload, self.runtime)
         with self._lock:
             # INSERT OR IGNORE: a re-ingest/re-seed/replay of the SAME event
             # (identical key) does not create a duplicate that would double the
@@ -524,6 +633,13 @@ class Store:
                     tool_names_json, payload_json, dedup_key,
                 ),
             )
+            if cur.rowcount:
+                # same transaction as the event: no row without its summary
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO event_summaries (event_id, version, summary)"
+                    " VALUES (?,?,?)",
+                    (cur.lastrowid, summary_version, summary_json),
+                )
             self._conn.commit()
             if cur.rowcount:
                 return cur.lastrowid
@@ -620,8 +736,82 @@ class Store:
             )
         return result
 
+    # -- summaries ---------------------------------------------------------
+
+    def _stale_summary_ids(self, where: str, params: tuple | list) -> list[int]:
+        """Ids of the events matching ``where`` (alias ``e``) whose summary is
+        missing or was built by another SUMMARY_VERSION. Light columns only."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT e.id FROM events e LEFT JOIN event_summaries s ON s.event_id = e.id"
+                f" WHERE ({where}) AND {_STALE} ORDER BY e.id",
+                (*params, *_STALE_PARAMS),
+            ).fetchall()
+        return [r["id"] for r in rows]
+
+    def _summarize_stored(self, ids: list[int], progress=None) -> dict[str, int]:
+        """Builds the summary of already stored events from their payload.
+
+        ONE payload in memory at a time, read as BLOB (as ``str`` a single emoji
+        widens the whole text to 4 bytes per character), the lock released
+        between one event and the next so that the ingest is not starved, commit
+        in batches. An unreadable payload is counted and marked with the negative
+        version, never fatal. Interrupted half way, it resumes from the rows
+        still stale: the version IS the cursor."""
+        counts = {"summarized": 0, "failed": 0}
+        for n, event_id in enumerate(ids, 1):
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT kind, subkind, CAST(payload AS BLOB) AS payload FROM events WHERE id=?",
+                    (event_id,),
+                ).fetchone()
+                if row is None:
+                    continue
+                try:
+                    payload = json.loads(row["payload"]) if row["payload"] else None
+                except ValueError:
+                    version, summary_json = -SUMMARY_VERSION, None
+                else:
+                    version, summary_json = _summary_row(
+                        row["kind"], row["subkind"], payload, self.runtime
+                    )
+                    del payload
+                del row
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO event_summaries (event_id, version, summary)"
+                    " VALUES (?,?,?)",
+                    (event_id, version, summary_json),
+                )
+                counts["summarized" if version > 0 else "failed"] += 1
+                if n % 50 == 0:
+                    self._conn.commit()
+            if progress and (n % 50 == 0 or n == len(ids)):
+                progress(n, len(ids))
+        with self._lock:
+            self._conn.commit()
+        return counts
+
+    def _ensure_summaries(self, where: str, params: tuple | list) -> None:
+        """Lazy backfill in front of every list read: rows recorded before the
+        summaries existed (or with an outdated version) are summarized now, once.
+        With everything current it costs one light query and reads no payload."""
+        ids = self._stale_summary_ids(where, params)
+        if not ids:
+            return
+        counts = self._summarize_stored(ids)
+        logger.info(
+            "agentspy: summaries built on read: %d events (%d unreadable payloads)",
+            len(ids), counts["failed"],
+        )
+
+    def backfill_summaries(self, progress=None) -> dict[str, int]:
+        """Summarizes every event still without a current summary (the
+        ``agentspy-backfill`` command). Re-runnable: a second run finds nothing."""
+        ids = self._stale_summary_ids("1=1", ())
+        return {"stale": len(ids), **self._summarize_stored(ids, progress)}
+
     def _event_summary(self, row: sqlite3.Row) -> dict[str, Any]:
-        payload = json.loads(row["payload"]) if row["payload"] else None
+        summary = json.loads(row["summary"]) if row["summary"] else {}
         duration_s = None
         if row["ts_end"] is not None and row["ts_start"] is not None:
             duration_s = row["ts_end"] - row["ts_start"]
@@ -647,33 +837,29 @@ class Store:
                 "cache_write_1h_tokens": row["cache_write_1h_tokens"],
             },
             "tool_names": json.loads(row["tool_names"]) if row["tool_names"] else [],
-            "tool_uses": (
-                _tool_uses_from_payload(payload, self.runtime) if row["kind"] == "round_trip" else []
-            ),
-            "tool_hint": (
-                self.runtime.tool_hint((payload or {}).get("tool_name"), (payload or {}).get("tool_input"))
-                if row["kind"] == "hook" and self.runtime.is_tool_call_hook(row["subkind"])
-                else ""
-            ),
-            "snippet": _snippet_from_payload(row["kind"], row["subkind"], payload),
-            "input_snippet": _input_snippet_from_payload(row["kind"], payload, self.runtime),
+            "tool_uses": summary.get("tool_uses") or [],
+            "tool_hint": summary.get("tool_hint") or "",
+            "snippet": summary.get("snippet") or "",
+            "input_snippet": summary.get("input_snippet") or "",
         }
 
     def get_session_events(self, session_id: str) -> list[dict[str, Any]]:
         """Lightweight summaries (without the payload field) ordered by ts_start."""
+        self._ensure_summaries("e.session_id=?", (session_id,))
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM events WHERE session_id=? ORDER BY ts_start", (session_id,)
+                _LIGHT_SELECT + " WHERE e.session_id=? ORDER BY e.ts_start", (session_id,)
             ).fetchall()
-            return [self._event_summary(r) for r in rows]
+        return [self._event_summary(r) for r in rows]
 
     def get_event_summary(self, event_id: int) -> dict[str, Any] | None:
         """Lightweight summary of ONE event, same shape as the items of
         ``get_session_events``: what the ingest path broadcasts right after an
         insert, without re-reading the whole session."""
+        self._ensure_summaries("e.id=?", (event_id,))
         with self._lock:
-            row = self._conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
-            return self._event_summary(row) if row is not None else None
+            row = self._conn.execute(_LIGHT_SELECT + " WHERE e.id=?", (event_id,)).fetchone()
+        return self._event_summary(row) if row is not None else None
 
     def get_event(self, event_id: int) -> dict[str, Any] | None:
         """Full event row, with payload and tool_names deserialized."""
@@ -711,7 +897,8 @@ class Store:
     def rehydration_snapshot(self, since_ts: float) -> dict[str, Any]:
         """Minimum data to rehydrate the Correlator at startup: the recently
         active sessions (last activity >= ``since_ts``) and ALL their
-        round_trip/hook events (payload deserialized), ordered by ts_start.
+        round_trip/hook events, ordered by ts_start, each with its ``summary``
+        (fingerprint, tool_use_ids, prompt) — no payload is read.
 
         Sessions are taken by recency and then their whole set of events (not
         "the events of the last N hours"): a hook outside the window would lose
@@ -722,34 +909,38 @@ class Store:
                 "WHERE COALESCE(ended_at, started_at, 0) >= ?",
                 (since_ts,),
             ).fetchall()
-            sessions = [dict(r) for r in srows]
-            ids = [s["id"] for s in sessions]
-            events: list[dict[str, Any]] = []
-            if ids:
-                placeholders = ",".join("?" for _ in ids)
+        sessions = [dict(r) for r in srows]
+        ids = [s["id"] for s in sessions]
+        events: list[dict[str, Any]] = []
+        if ids:
+            where = (
+                f"e.session_id IN ({','.join('?' for _ in ids)})"
+                " AND e.kind IN ('round_trip','hook')"
+            )
+            self._ensure_summaries(where, ids)
+            with self._lock:
                 erows = self._conn.execute(
-                    f"SELECT session_id, kind, subkind, turn_index, payload FROM events "
-                    f"WHERE session_id IN ({placeholders}) AND kind IN ('round_trip','hook') "
-                    f"ORDER BY ts_start",
+                    "SELECT e.session_id, e.kind, e.subkind, e.turn_index, s.summary AS summary"
+                    " FROM events e LEFT JOIN event_summaries s ON s.event_id = e.id"
+                    f" WHERE {where} ORDER BY e.ts_start",
                     ids,
                 ).fetchall()
-                events = [dict(r) for r in erows]
+            events = [dict(r) for r in erows]
         for e in events:
-            e["payload"] = json.loads(e["payload"]) if e["payload"] else None
+            e["summary"] = json.loads(e["summary"]) if e["summary"] else {}
         return {"sessions": sessions, "events": events}
 
     def get_session_stats(self, session_id: str) -> list[dict[str, Any]]:
         """Per-round-trip series (turn_index, timing, tokens, char-estimate) for the context-fill."""
+        self._ensure_summaries("e.session_id=? AND e.kind='round_trip'", (session_id,))
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM events WHERE session_id=? AND kind='round_trip' ORDER BY ts_start",
+                _LIGHT_SELECT + " WHERE e.session_id=? AND e.kind='round_trip' ORDER BY e.ts_start",
                 (session_id,),
             ).fetchall()
         stats = []
         for row in rows:
-            payload = json.loads(row["payload"]) if row["payload"] else {}
-            request = payload.get("request") or {}
-            analysis = request.get("analysis") or {}
+            summary = json.loads(row["summary"]) if row["summary"] else {}
             stats.append(
                 {
                     "event_id": row["id"],
@@ -766,12 +957,12 @@ class Store:
                     "cache_write_tokens": row["cache_write_tokens"],
                     "cache_write_5m_tokens": row["cache_write_5m_tokens"],
                     "cache_write_1h_tokens": row["cache_write_1h_tokens"],
-                    "system_chars": analysis.get("system_chars"),
-                    "tools_chars": (analysis.get("tools") or {}).get("chars"),
-                    "messages_chars": (analysis.get("messages") or {}).get("chars"),
+                    "system_chars": summary.get("system_chars"),
+                    "tools_chars": summary.get("tools_chars"),
+                    "messages_chars": summary.get("messages_chars"),
                     # Educational inventory of the items that entered the context,
-                    # computed lazily from the body: works on already captured data.
-                    "artifacts": self.runtime.extract_artifacts(request.get("body")),
+                    # derived from the body when the event was summarized.
+                    "artifacts": summary.get("artifacts") or [],
                 }
             )
         return stats

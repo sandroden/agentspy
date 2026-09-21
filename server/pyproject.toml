@@ -19,6 +19,7 @@ dev = [
 
 [project.scripts]
 agentspy = "agentspy_server.app:main"
+agentspy-backfill = "agentspy_server.backfill:main"
 
 [build-system]
 requires = ["hatchling"]

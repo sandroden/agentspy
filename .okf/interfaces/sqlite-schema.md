@@ -1,7 +1,7 @@
 ---
 type: Database Schema
 title: SQLite schema (agentspy.db)
-description: Two tables — sessions and events — with full JSON payloads and indexed columns for the timeline.
+description: Three tables — sessions, events (full JSON payloads, indexed columns) and event_summaries (what the lists read instead of the payload).
 resource: server/agentspy_server/store.py
 tags: [database, sqlite, schema]
 generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
@@ -35,7 +35,62 @@ events(id INTEGER PK,
        dedup_key TEXT)                 -- idempotent natural key (sha256)
 -- indexes: (session_id, ts_start), (kind), (turn_index)
 -- UNIQUE(dedup_key): idx_events_dedup
+
+event_summaries(event_id INTEGER PK,   -- = events.id
+                version INTEGER,       -- SUMMARY_VERSION; negative = unreadable payload
+                summary TEXT)          -- JSON, derived from the payload once
 ```
+
+# Event summaries
+
+The lists (`/events`, `/stats`) and the startup rehydration need a handful
+of light fields per event; deriving them used to mean `SELECT *` +
+`json.loads` of EVERY payload of the session at every request. On a
+session of 277 round trips (637 MB of payloads; one emoji widens a Python
+`str` to 4 bytes per character) that was 2.4 GB per read, N concurrent
+reads = N copies: the process reached ~10 GB. The payload is now opened
+once, when the event is summarized, and afterwards only on a click
+(`get_event`, `get_artifact_content`).
+
+- `build_summary(kind, subkind, payload, runtime)` is the ONLY place where
+  the fields are derived: `snippet`; for round trips `tool_uses`,
+  `input_snippet`, `system_chars`, `tools_chars`, `messages_chars`,
+  `artifacts` (inventory, never the content), plus what the
+  [rehydration](/design/correlation.md) needs — `fingerprint` (already
+  computed, `null` without a user message) and `tool_use_ids`; for hooks
+  `tool_hint` and, on `UserPromptSubmit`, the WHOLE `prompt` (the
+  Correlator compares the full text, not a snippet). Nothing that lives in
+  a column: `session_id`/`turn_index` change during correlation.
+- `insert_event` writes the summary in the same transaction as the event,
+  from the dict it already holds. A failure never loses the event: the row
+  is marked with the negative version.
+- `SUMMARY_VERSION` must be bumped when the derived fields or their rules
+  change (artifact recognition included): rows with another version are
+  rebuilt. The version IS the backfill cursor — missing / outdated /
+  current / unreadable (`-version`, not retried at every read).
+- Backfill (`_summarize_stored`): one payload at a time, read as BLOB
+  (`CAST(payload AS BLOB)`), lock released between events, commit every
+  50, unreadable payloads counted and marked, never fatal. It runs lazily
+  in front of every list read (`_ensure_summaries`, one light query when
+  nothing is stale) and for the whole DB with the `agentspy-backfill
+  [--db PATH]` command, re-runnable and safe while the server is up.
+- List reads use an explicit column list (`_LIGHT_SELECT`), never
+  `payload` and never `SELECT *`; a test with `set_trace_callback` fails
+  if a list path or the rehydration names `payload` or uses `*`.
+
+**Why a side table and not an `events.summary` column** (measured on a
+copy of the live DB): a column added by `ALTER TABLE` sits AFTER `payload`
+in the record, so filling it rewrites the whole row (643 MB of WAL and
+4.3 s for one session, vs 0 MB) and every read of it walks the payload's
+overflow chain (0.27 s vs 0.002 s). The same effect is still visible on
+the two tier columns of a migrated DB: a non-zero `cache_write_1h_tokens`
+costs ~0.3 s per aggregation on the big session — I/O inside SQLite, not
+Python memory. Not yet addressed.
+
+Measured on the copy (950 MB, 2485 events): backfill 9 s with a peak RSS
+of 88 MB and +3 MB of DB; `/events` + `/stats` byte-identical to the
+previous implementation on all 98 sessions; server peak ~104 MB after 6+6
+concurrent reads of the big session (was ~8 GB).
 
 # Event idempotency
 
@@ -79,11 +134,12 @@ never flattened to 0 — see [token accounting](/design/token-accounting.md).
   it returns that session alone and aggregates `events` only for it and
   its descendants: it is the form used by the ingest path.
 - `get_event_summary(event_id)` — the lightweight summary of ONE event
-  (`WHERE id=?`), same shape as the items of `get_session_events`. The
-  ingest path uses it for the WebSocket broadcast: re-reading the whole
-  session to find the row just inserted cost, on a long session, GBs of
-  deserialized payloads and seconds of lock per ingested event.
-- `get_session_events` / `get_event` / `get_session_stats` — feed the
-  [REST API](/interfaces/rest-api.md).
+  (`WHERE id=?`), same shape as the items of `get_session_events`, read
+  from the summary just written. The ingest path uses it for the
+  WebSocket broadcast instead of re-reading the whole session.
+- `get_session_events` / `get_session_stats` — light columns + summary,
+  never the payload; `get_event` / `get_artifact_content` — the payload,
+  on a click. They feed the [REST API](/interfaces/rest-api.md).
+- `delete_sessions` also removes the summaries of the deleted events.
 
 The DB and the logs stay outside the repository.

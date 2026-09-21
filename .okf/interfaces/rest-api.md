@@ -4,9 +4,7 @@ title: REST API (/api/*)
 description: Read-only REST endpoints used by the frontend for replay and lazy detail.
 resource: server/agentspy_server/api.py
 tags: [api, rest, backend]
-generated:
-  by: process:okf-migrate
-  at: 2026-07-07T00:00:00Z
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
 ---
 
 Served by the [collector server](/components/collector-server.md) on
@@ -17,10 +15,10 @@ Served by the [collector server](/components/collector-server.md) on
 | Endpoint | Response |
 |----------|----------|
 | `GET /api/sessions` | Session list with aggregates: own tokens **and** including subagents, duration, turn count, round trips, live, tag. |
-| `GET /api/sessions/{id}/events` | Lightweight event summaries (without payload), ordered by `ts_start`. |
+| `GET /api/sessions/{id}/events` | Lightweight event summaries (without payload), ordered by `ts_start`. Served from the persisted [event summaries](/interfaces/sqlite-schema.md): the payloads are not read. |
 | `GET /api/events/{id}` | Full event row with the complete payload (lazy-loaded on click). 404 if absent. |
 | `GET /api/events/{id}/artifact?key=<kind>\|<path>` | Content of a single context artifact of that round trip (`{kind, label, path, media_type, format, content, images, chars}`), read on demand. 400 without `key`, 404 if the artifact is not in that body. |
-| `GET /api/sessions/{id}/stats` | Per-round-trip series (real tokens + char estimates of system/tools/messages) for the context-fill. |
+| `GET /api/sessions/{id}/stats` | Per-round-trip series (real tokens + char estimates of system/tools/messages + `artifacts` inventory) for the context-fill. Same source as `/events`: persisted summaries, no payload. The response shapes did not change with the summaries. |
 
 # Event summary
 

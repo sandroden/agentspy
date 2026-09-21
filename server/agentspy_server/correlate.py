@@ -223,8 +223,10 @@ class Correlator:
         trips renumbered and overlapping), round trips without hooks creating new
         syn-, MCP/subagent joins (tool_use_id) lost. Here the essentials are
         restored from the events already saved: session ids are the DEFINITIVE
-        ones (post merge) from the DB, so the recomputed fingerprints already
-        point to the right session. ``events`` is expected ordered by ts_start."""
+        ones (post merge) from the DB, so the stored fingerprints already point
+        to the right session. ``events`` is expected ordered by ts_start; each
+        carries the ``summary`` persisted by the store (``fingerprint``,
+        ``tool_use_ids``, ``prompt``): no payload is read at startup."""
         for s in sessions:
             st = self._state(s["id"])
             st.tag = st.tag or s.get("tag")
@@ -239,27 +241,22 @@ class Correlator:
             ti = e.get("turn_index")
             if isinstance(ti, int):
                 st.turn_index = max(st.turn_index, ti)
-            payload = e.get("payload") or {}
+            summary = e.get("summary") or {}
             if e.get("kind") == "hook":
                 st.has_hooks = True
                 if e.get("subkind") == self.runtime.hook_user_prompt:
-                    prompt = payload.get("prompt")
+                    prompt = summary.get("prompt")
                     if isinstance(prompt, str):
                         st.last_user_text = prompt
                         self._remember_prompt(prompt, sid)
             elif e.get("kind") == "round_trip":
-                system, first_user, session_key, _ = fingerprint_inputs(
-                    payload, self.runtime.session_id_header
-                )
-                if first_user is None:
+                fp = summary.get("fingerprint")
+                if not fp:
                     continue
-                fp = fingerprint(system, first_user, session_key)
                 self.fingerprint_to_session[fp] = sid
                 st.fingerprints.add(fp)
-                message = (payload.get("response") or {}).get("message") or {}
-                for block in message.get("content", []) or []:
-                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id"):
-                        self.tool_use_to_fingerprint[block["id"]] = fp
+                for tool_use_id in summary.get("tool_use_ids") or []:
+                    self.tool_use_to_fingerprint[tool_use_id] = fp
 
     def session_for_tool_use(self, tool_use_id: str | None) -> str | None:
         """Session of the conversation in which a tool_use appeared.

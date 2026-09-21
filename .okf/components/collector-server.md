@@ -36,6 +36,7 @@ the Correlator's rehydration window at startup, see
 | `correlate.py` | Assigns round trips to sessions/turns/subagents — the most delicate part; the Claude Code vocabulary comes from the runtime. See [correlation](/design/correlation.md). |
 | `ingest.py` | `POST /ingest/hook` and `POST /ingest/mcp`. See [ingest API](/interfaces/ingest-api.md). |
 | `store.py` | SQLite WAL, single locked connection, calls dispatched to threads; snippet/hint via runtime. See [schema](/interfaces/sqlite-schema.md). |
+| `backfill.py` | `agentspy-backfill [--db PATH]`: builds the missing/outdated [event summaries](/interfaces/sqlite-schema.md) of a whole DB (otherwise built lazily on first read). |
 | `api.py` | Read-only REST. See [REST API](/interfaces/rest-api.md). |
 | `ws.py` | `ConnectionManager` for broadcast. See [WebSocket](/interfaces/websocket.md). |
 
@@ -44,9 +45,13 @@ Only true model calls (`ProviderAdapter.is_model_call`: body with
 (HEAD, `/v1/models`, `count_tokens` are discarded).
 
 Startup rehydration lives in `_rehydrate_correlator()`, a function of its
-own and not inline in `lifespan`: the snapshot holds the deserialized
-payloads of the recent sessions, and a local of the `lifespan` generator
-(suspended on its `yield` while the server runs) would never be released.
+own and not inline in `lifespan`: a local of the `lifespan` generator
+(suspended on its `yield` while the server runs) is never released. The
+snapshot is light anyway: it carries the persisted summaries, no payload.
+
+Memory rule of the read side: a payload is opened when the event is
+summarized and on a click, never to build a list. See
+[event summaries](/interfaces/sqlite-schema.md).
 
 After every insert (`_handle_round_trip()`, `/ingest/hook`, `/ingest/mcp`)
 the WebSocket broadcast reads back ONE event (`Store.get_event_summary`)
