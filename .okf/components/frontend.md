@@ -287,6 +287,19 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   timeline cannot replace a newer dashboard selection. Reconnect still
   refreshes the events/stats and preserves a paused playhead. Store tests
   cover both selection and playback across a reconnect.
+  **Switching view does not cost the playhead**: re-entering the session
+  the timeline already holds (`spy.currentSessionId === id`, checked in
+  `SessionView.load`) passes `preservePlayback` to `openSession` — the same
+  anchor-by-event-id restore the reconnect uses — so Timeline paused on RT
+  12 → Dashboard → Timeline comes back on RT 12, not at the live edge;
+  opening a *different* session stays a full reset. `TimelineView` follows:
+  on mount it scrolls to the bottom only while live, otherwise to the
+  cursor card (`scrollToCursor`, shared with the cursor watch) with
+  `stickToBottom` off, so the next WS event does not drag the view down.
+  `DashboardView` does the opposite on mount — it scrolls its root into
+  view: the scroll container (`main.center`) is shared with the timeline
+  and keeps its `scrollTop`, so arriving from the middle of a long timeline
+  used to drop you halfway down the charts.
   In the dashboard, clicking a row does not navigate: it
   features the session in the charts. In the footer, the "?" (quick start
   modal) and ⚙️ Customize (light/dark theme) buttons.

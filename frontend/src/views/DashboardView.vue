@@ -5,7 +5,7 @@
  * metrics and SVG charts, its sub-agents, and at the bottom the session list
  * + quickstart. Real data only.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useSpyStore } from '../stores/spy'
@@ -232,6 +232,11 @@ function featureSession(id: string) {
   // scrolling happens on main.center, not window: scroll up via the root
   rootEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
+
+// The scroll container (main.center) is shared with the timeline and keeps its
+// scrollTop across a view switch: arriving from the middle of a long timeline
+// (with `d`) would drop us halfway down the charts. Start from the top.
+onMounted(() => rootEl.value?.scrollIntoView({ block: 'start' }))
 
 /**
  * Click on a chart point: go to the Timeline of that session, paused on that

@@ -35,7 +35,11 @@ async function jumpToQueryEvent() {
 }
 
 async function load(id: string) {
-  await spy.openSession(id)
+  // Re-entering the session that is already loaded (typically back from the
+  // dashboard, with `d`): keep the round trip the user is paused on instead of
+  // jumping to the live edge. Opening a different session stays a full reset.
+  const returning = spy.currentSessionId === id
+  await spy.openSession(id, returning)
   await jumpToQueryEvent()
 }
 

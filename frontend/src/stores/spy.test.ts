@@ -82,6 +82,26 @@ describe('session selection', () => {
     expect(spy.live).toBe(false)
     expect(spy.cursorEvent?.id).toBe(1)
   })
+
+  it('re-entering the open timeline keeps the paused round trip; another session resets to live', async () => {
+    const spy = useSpyStore()
+    vi.mocked(fetchSessionEvents).mockResolvedValueOnce([roundTrip(1), roundTrip(2), roundTrip(3)])
+    await spy.openSession('A')
+    spy.setCursor(0)
+    expect([spy.live, spy.cursorEvent?.id]).toEqual([false, 1])
+
+    // back from the dashboard, with a round trip recorded meanwhile
+    vi.mocked(fetchSessionEvents).mockResolvedValueOnce([
+      roundTrip(1), roundTrip(2), roundTrip(3), roundTrip(4),
+    ])
+    await spy.openSession('A', true)
+    expect([spy.live, spy.cursorEvent?.id]).toEqual([false, 1])
+
+    // opening a different session stays a full reset to the live edge
+    vi.mocked(fetchSessionEvents).mockResolvedValueOnce([roundTrip(5), roundTrip(6)])
+    await spy.openSession('B')
+    expect([spy.live, spy.cursorEvent?.id]).toEqual([true, 6])
+  })
 })
 
 describe('detail focus', () => {

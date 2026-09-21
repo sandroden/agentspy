@@ -256,10 +256,16 @@ export const useSpyStore = defineStore('spy', () => {
     })
   }
 
-  /** Select a session explicitly, then load its timeline. */
-  async function openSession(id: string) {
+  /**
+   * Select a session explicitly, then load its timeline.
+   *
+   * `preservePlayback` is for re-entering the session that is already loaded
+   * (coming back from the dashboard): without it the reload strips the user
+   * off the round trip they were paused on. See loadSession.
+   */
+  async function openSession(id: string, preservePlayback = false) {
     featuredSessionId.value = id
-    await loadSession(id)
+    await loadSession(id, preservePlayback)
   }
 
   /**

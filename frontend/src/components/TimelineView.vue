@@ -260,6 +260,18 @@ function onContainerScroll() {
   if (near) showFollowButton.value = false
 }
 
+/** Bring the card the player is parked on into view (paused only: while live
+ * the bottom is the place to be). Used on mount — a return from the dashboard
+ * restores the cursor, and the view must follow it — and by the cursor watch. */
+function scrollToCursor() {
+  const evt = spy.events[spy.cursor]
+  if (!evt || !rootEl.value) return
+  void nextTick(() => {
+    const el = rootEl.value?.querySelector(`[data-event-id="${evt.id}"]`)
+    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  })
+}
+
 function onFollowClick() {
   stickToBottom = true
   showFollowButton.value = false
@@ -284,7 +296,14 @@ onMounted(() => {
   resizeObserver = new ResizeObserver(measureStickyOffset)
   const controls = document.querySelector('.time-controls')
   if (controls) resizeObserver.observe(controls)
-  void nextTick(() => scrollToBottom())
+  if (spy.live) {
+    void nextTick(() => scrollToBottom())
+  } else {
+    // paused session restored (e.g. back from the dashboard): stay on the
+    // cursor, and don't let the next WS event drag the view to the bottom.
+    stickToBottom = false
+    scrollToCursor()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -317,14 +336,9 @@ watch(
 
 watch(
   () => spy.cursor,
-  (idx) => {
+  () => {
     if (spy.live) return
-    const evt = spy.events[idx]
-    if (!evt || !rootEl.value) return
-    void nextTick(() => {
-      const el = rootEl.value?.querySelector(`[data-event-id="${evt.id}"]`)
-      el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-    })
+    scrollToCursor()
   }
 )
 
