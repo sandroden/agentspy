@@ -12,6 +12,7 @@ import { usageDonut } from '../utils/donut'
 import { advisorCost, estimateCost, formatCost, sumCosts } from '../utils/pricing'
 import { cacheWriteTiers } from '../utils/cache'
 import { formatDuration, formatTime, formatTokens } from '../utils/format'
+import { messageDelta } from '../utils/messageDelta'
 import { abbreviateModel } from '../utils/model'
 import Collapsible from './detail/Collapsible.vue'
 import ContentBlock from './detail/ContentBlock.vue'
@@ -285,12 +286,11 @@ function analysisOf(d: EventDetail | null): AnyRecord {
   return asRecord(asRecord(d?.payload).request).analysis ?? {}
 }
 
-const addedMessages = computed<AnyRecord[]>(() => {
-  if (!previousDetail.value) return []
-  const cur = reqBodyOf(detail.value).messages ?? []
-  const prev = reqBodyOf(previousDetail.value).messages ?? []
-  return cur.slice(prev.length)
-})
+const delta = computed(() =>
+  messageDelta(previousDetail.value ? reqBodyOf(previousDetail.value) : null, reqBodyOf(detail.value)),
+)
+
+const addedMessages = computed<AnyRecord[]>(() => delta.value.added)
 
 const tokenDelta = computed(() => {
   if (!previousDetail.value || !detail.value) return null
@@ -673,8 +673,16 @@ async function copyJson() {
               </tbody>
             </table>
 
-            <div class="section-title">Added messages ({{ addedMessages.length }})</div>
-            <p v-if="addedMessages.length === 0" class="placeholder">
+            <p v-if="!delta.comparable" class="placeholder">
+              Message delta unavailable: the history was replaced or the captured context is partial.
+            </p>
+            <div v-else class="section-title">Added messages ({{ addedMessages.length }})</div>
+            <p v-if="delta.rewritten.length" class="placeholder">
+              {{ delta.rewritten.length }} earlier message(s) differ from the previous request (first: #{{
+                delta.rewritten[0] + 1
+              }}): the prompt cache is invalidated from there.
+            </p>
+            <p v-if="delta.comparable && addedMessages.length === 0" class="placeholder">
               no new messages compared to the previous round trip
             </p>
             <MessageBlock v-for="(m, i) in addedMessages" :key="i" :message="m" />

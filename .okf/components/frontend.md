@@ -4,7 +4,7 @@ title: Frontend (Vue 3)
 description: Interactive UI for live and replay — dashboard, vertical timeline by turn, context-fill and a tabbed detail panel.
 resource: frontend/src
 tags: [frontend, vue, vite, pinia, typescript]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-09-25T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-02T00:00:00Z }
 ---
 
 Stack: **Vue 3 + Vite + TypeScript + Pinia + vue-router**, no chart
@@ -346,6 +346,15 @@ selection/links.
   `anchorIndex()`: which round trips failed (HTTP >= 400), the runs of
   successful ones a chart line is split into, and the successful neighbour
   an error mark hangs from (unit-tested).
+- `utils/messageDelta.ts` — `messageDelta()` / `canonicalMessage()`: the
+  Delta tab's comparison of two consecutive requests, on a canonical form
+  (`cache_control` dropped, string content = single text block) because
+  Claude Code moves the cache breakpoints at every request — on a copy of
+  the live DB the raw JSON of the earlier messages differed on every pair,
+  the canonical one on 10 of 759. What still differs is reported ("N
+  earlier message(s) differ…": the prompt cache is invalidated from there)
+  next to the added tail; a shorter history (compaction, side call) or a
+  partial context gives no delta.
 - `utils/compaction.ts` — `compactLabel()` / `isCompactionCall()` /
   `landingRoundTrip()` / `lastCompactionCallAfter()`: the label of a
   compaction marker from the PreCompact `trigger`, which round trip is the

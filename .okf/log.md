@@ -1,6 +1,7 @@
 # Bundle Update Log
 
 ## 2026-09-22
+* **Update**: [frontend](/components/frontend.md) — Delta tab: `utils/messageDelta.ts` compares consecutive requests on a canonical form (`cache_control` dropped, string content = text block); rewritten earlier messages are reported with the index where the prompt cache breaks, a replaced history gives no delta.
 * **Update**: [token accounting](/design/token-accounting.md) — an unknown model is `n/a` instead of the opus rates, propagated through every total by `sumCosts`; an empty usage costs $0.
 
 ## 2026-09-21
