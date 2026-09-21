@@ -8,6 +8,7 @@ import { computed } from 'vue'
 import type { Session } from '../types'
 import { abbreviateModel } from '../utils/model'
 import { formatDuration, formatTokens } from '../utils/format'
+import { sessionTokens } from '../utils/usage'
 import ViewToggle from './ViewToggle.vue'
 
 const props = defineProps<{
@@ -27,11 +28,9 @@ const subName = computed(() => (props.session.tag ? props.session.title : null))
 
 const isSub = computed(() => !!props.session.parent_session_id)
 
-/** Total tokens consumed by the session (input + output + cache). */
-const totalTokens = computed(() => {
-  const u = props.session.usage
-  return u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
-})
+/** Total tokens consumed by the session (input + output + cache, plus what its
+ *  advisor calls read and wrote: same total as the metric cards). */
+const totalTokens = computed(() => sessionTokens(props.session.usage, props.session.advisor))
 </script>
 
 <template>

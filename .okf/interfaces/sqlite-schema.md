@@ -239,7 +239,12 @@ summary and nothing is orphaned.
   real one and absorbs its metadata (the [correlation](/design/correlation.md)
   merge).
 - `get_sessions(only=None)` — own usage aggregates + including recursive
-  descendants; counts the turns with `turn_index >= 1`. With `only=<id>`
+  descendants; counts the turns with `turn_index >= 1`. The advisor
+  records are summed apart (`advisor`, `advisor_incl_children`, grouped by
+  advisor model) with `json_extract` on the summaries — never the payload
+  — behind a `LIKE '%"advisor": {%'` prefilter; measured on the 958 MB
+  copy: ~10 ms for all sessions, ~3 ms with `only` on the biggest one
+  (the unary `+e.kind` keeps SQLite on the session index). With `only=<id>`
   it returns that session alone and aggregates `events` only for it and
   its descendants: it is the form used by the ingest path.
 - `get_event_summary(event_id)` — the lightweight summary of ONE event

@@ -5,9 +5,10 @@
  * dollars per million tokens: 5 µ$/token = $5/Mtoken. Didactic values
  * to compare the impact of strategies, not an official price list.
  */
-import type { Usage } from '../types'
+import type { AdvisorTotals, Session, StatsItem, Usage } from '../types'
 import { cacheWriteTiers } from './cache'
 import { modelFamily } from './model'
+import { aggregateUsage } from './usage'
 
 export interface Pricing {
   /** µ$/token for new input. */
@@ -94,7 +95,13 @@ export function pricingFor(model: string | null | undefined): Pricing {
  * prompt re-read across passes, reported in message_delta); on those rare turns
  * the cost here is therefore approximated on the prompt size, slightly below the
  * billed figure. A deliberate trade-off for a didactic tool — see the
- * _PROMPT_USAGE_KEYS note in server/agentspy_server/proxy.py.
+ * _PROMPT_USAGE_KEYS note in server/agentspy_server/providers/anthropic.py.
+ *
+ * A round trip that calls the advisor is the same case, with one exception:
+ * the third pass (the main model re-reading the prompt after the advice, a
+ * cache read) is throughput and stays out, but the advisor pass itself is NOT
+ * in `usage` at all and is far too big to ignore — see `advisorCost`. Use
+ * `seriesCost` / `sessionCost` for a total: they add the two.
  */
 export function estimateCost(usage: Usage, model: string | null | undefined): number {
   const p = pricingFor(model)
@@ -109,6 +116,40 @@ export function estimateCost(usage: Usage, model: string | null | undefined): nu
     // unknown tier never inflates the estimate.
     tiers.unknown * p.cache_write_5m
   return microDollars / 1_000_000
+}
+
+/**
+ * Estimated cost in dollars of advisor calls: a second model re-reads the whole
+ * conversation as plain input — uncached, so at the full input price (cache
+ * read 0 in every capture; priced as a cache read should it ever appear) — and
+ * writes its advice as output. Priced at the ADVISOR's model, which need not be
+ * the session's; an unknown or missing model falls back like `pricingFor` does.
+ * Kept apart from `estimateCost`: these tokens are not in any Usage.
+ */
+export function advisorCost(
+  a: AdvisorTotals | null | undefined,
+  fallbackModel?: string | null,
+): number {
+  if (!a) return 0
+  const p = pricingFor(a.model ?? fallbackModel)
+  return (a.input_tokens * p.input + a.cache_read_tokens * p.cache_read + a.output_tokens * p.output) / 1_000_000
+}
+
+/** The advisor's share of `seriesCost`, for the "of which advisor" lines. */
+export function seriesAdvisorCost(list: StatsItem[], model: string | null | undefined): number {
+  return list.reduce((sum, s) => sum + advisorCost(s.advisor, s.model ?? model), 0)
+}
+
+/** Estimated cost of a series of round trips: their usage at the session's
+ *  rates, plus the advisor calls made inside them at the advisor's. */
+export function seriesCost(list: StatsItem[], model: string | null | undefined): number {
+  return estimateCost(aggregateUsage(list), model) + seriesAdvisorCost(list, model)
+}
+
+/** Estimated cost of a session aggregate (own usage + own advisor calls). */
+export function sessionCost(s: Session, fallbackModel?: string | null): number {
+  const model = s.model ?? fallbackModel
+  return (s.advisor ?? []).reduce((sum, a) => sum + advisorCost(a, model), estimateCost(s.usage, model))
 }
 
 /** Formats a cost in dollars with precision suited to its scale. */

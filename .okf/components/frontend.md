@@ -52,7 +52,12 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   with emoji icons — peak context, tokens consumed (integral),
   consumption/peak, user prompts, round trips, sub-agents (🤖) and **cost
   estimate** from [token accounting](/design/token-accounting.md), plus
-  the "+ sub-agents" group. Used by the dashboard and by the Timeline
+  the "+ sub-agents" group. Advisor calls are counted in the consumed
+  tokens and in the cost, each with an explicit "of which 🧭 advisor" line
+  (and "(N advisor)" on the step note), never in the peak. The same
+  `advisorCost()` puts "≈ $0.587" on the timeline's advisor pass sub-card
+  and "≈ $0.587 of its $0.705" in the note under the detail panel's two
+  donuts and in the advisor-pass detail ("estimated cost"). Used by the dashboard and by the Timeline
   (`SessionSummaryBar`, replacing the old input/output/cache summary), so
   the "numbers" read the same across the two pages; the sub-agents card
   is clickable only in the dashboard (prop `clickableSubagents`).
@@ -280,7 +285,11 @@ selection/links.
 # Utilities
 
 - `utils/pricing.ts` — API cost estimate in $/Mtoken (educational values),
-  with a separate rate per cache-write TTL. A family table (opus, sonnet,
+  with a separate rate per cache-write TTL. `estimateCost(usage)` prices a
+  Usage; `advisorCost()` prices an advisor call at the advisor model's full
+  input rate; `seriesCost()` / `sessionCost()` are the totals every view
+  uses (cards, player readout, cumulative selection, sub-agents), so the
+  advisor cannot be counted in one place and missed in another. A family table (opus, sonnet,
   haiku, fable, glm = OpenRouter rates, kimi = Moonshot rates) plus a
   `VERSIONED` list of regexes on the model id for the generations that
   break away from their family: fable/mythos 5.1 (cache read at
@@ -318,7 +327,10 @@ selection/links.
   dashboard's "compare" (unit-tested).
 - `utils/usage.ts` — `contextTokens` / `consumedTokens` / `aggregateUsage` /
   `totalConsumed` / `peakContext`: the token totals of a series of round
-  trips, shared by MetricCards and the player readout.
+  trips, shared by MetricCards and the player readout. `consumedTokens`
+  includes `advisorTokens()`, `contextTokens` never does;
+  `totalAdvisorTokens()` is the labelled share and `sessionTokens()` the
+  total of a session aggregate (header, sidebar, sub-agent block and bars).
 - `composables/useSessionStats.ts` — per-round-trip stats of the open
   session kept fresh (`spy.stats` only loads at openSession; the composable
   reloads `statsBySession` as round trips arrive), used by

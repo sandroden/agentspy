@@ -9,6 +9,7 @@ import { fetchEventDetail } from '../api/client'
 import type { EventDetail, EventSummary } from '../types'
 import { advisorPassTokens, usageIterations } from '../utils/advisor'
 import { usageDonut } from '../utils/donut'
+import { advisorCost, estimateCost, formatCost } from '../utils/pricing'
 import { cacheWriteTiers } from '../utils/cache'
 import { formatDuration, formatTime, formatTokens } from '../utils/format'
 import { abbreviateModel } from '../utils/model'
@@ -136,6 +137,14 @@ const mainDonut = computed(() => usageDonut(mainPass.value))
 const iterations = computed(() =>
   detail.value?.kind === 'round_trip' ? usageIterations(rawUsage.value) : []
 )
+/** Estimated cost of the advisor's pass against the whole round trip's (usage
+ *  at the main model's rates + the advisor at its own: utils/pricing). */
+const passCosts = computed(() => {
+  const advisor = advisorCost(advisorPass.value, detail.value?.model)
+  const main = mainPass.value ? estimateCost(mainPass.value, detail.value?.model) : 0
+  return { advisor, total: main + advisor }
+})
+
 /**
  * ADVISOR-PASS mode: the panel was opened from the timeline's advisor sub-card
  * (`spy.detailFocus`), so it shows that pass as an entity of its own
@@ -457,7 +466,8 @@ async function copyJson() {
             <p v-if="advisorPass" class="donut-note">
               Same conversation, two readers. The main model finds {{ mainDonut?.cachePct ?? 0 }}% of it in
               <b>cache</b>; the advisor is another model and reads it all as <b>new input</b>, at full
-              price — that is why it is the expensive pass of this round trip.
+              price — that is why it is the expensive pass of this round trip:
+              ≈ <b>{{ formatCost(passCosts.advisor) }}</b> of its {{ formatCost(passCosts.total) }}.
             </p>
             <p v-else-if="mainDonut && mainDonut.cachePct >= 50" class="donut-note">
               Most of the context comes from <b>cache</b> (already-seen tokens), not new input — that

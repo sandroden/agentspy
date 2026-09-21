@@ -216,6 +216,8 @@ _LIGHT_SELECT = (
     "SELECT " + ", ".join(f"e.{c}" for c in _LIGHT_COLUMNS) + ", s.summary AS summary"
     " FROM events e LEFT JOIN event_summaries s ON s.event_id = e.id"
 )
+# the summed fields of an advisor record (see ``ProviderAdapter.advisor_summary``)
+_ADVISOR_SUMS = ("calls", "input_tokens", "cache_read_tokens", "output_tokens")
 _STALE = "(s.version IS NULL OR s.version NOT IN (?, ?))"
 _STALE_PARAMS = (SUMMARY_VERSION, -SUMMARY_VERSION)
 
@@ -953,11 +955,12 @@ class Store:
                     out.extend(descendants(c))
                 return out
 
-            where, params = "", []
+            where, advisor_scope, params = "", "", []
             if only is not None:
                 sessions = [s for s in sessions if s["id"] == only]
                 params = [only, *descendants(only)]
                 where = f" WHERE session_id IN ({','.join('?' for _ in params)})"
+                advisor_scope = f" AND e.session_id IN ({','.join('?' for _ in params)})"
             agg_rows = self._conn.execute(
                 # turn_index 0 = pre-turn events (SessionStart, service
                 # traffic): not a user turn, so it must not be counted.
@@ -976,7 +979,32 @@ class Store:
                 f" FROM events{where} GROUP BY session_id",
                 params,
             ).fetchall()
+            # The advisor calls are in no token column (they are not context
+            # occupancy): summed apart, per advisor model because each is priced
+            # at its own rates. From the summaries, never the payload; the LIKE
+            # spares json_extract on the many summaries without the record, and
+            # the unary + keeps SQLite on the session index when `only` is set
+            # (measured: 3 ms on the biggest session, 10 ms for a 950 MB DB).
+            advisor_rows = self._conn.execute(
+                "SELECT e.session_id, json_extract(s.summary,'$.advisor.model') AS advisor_model,"
+                " SUM(json_extract(s.summary,'$.advisor.calls')) AS calls,"
+                " SUM(json_extract(s.summary,'$.advisor.input_tokens')) AS input_tokens,"
+                " SUM(json_extract(s.summary,'$.advisor.cache_read_tokens')) AS cache_read_tokens,"
+                " SUM(json_extract(s.summary,'$.advisor.output_tokens')) AS output_tokens"
+                " FROM events e JOIN event_summaries s ON s.event_id = e.id"
+                " WHERE +e.kind = 'round_trip' AND s.summary LIKE '%\"advisor\": {%'"
+                + advisor_scope
+                # not `model`: in GROUP BY that name is the events column
+                + " GROUP BY e.session_id, advisor_model ORDER BY e.session_id, advisor_model",
+                params,
+            ).fetchall()
         own_agg = {r["session_id"]: dict(r) for r in agg_rows}
+        own_advisor: dict[str, list[dict[str, Any]]] = {}
+        for r in advisor_rows:
+            if r["calls"]:  # the LIKE is a prefilter: a snippet could quote the key
+                own_advisor.setdefault(r["session_id"], []).append(
+                    {"model": r["advisor_model"], **{k: r[k] or 0 for k in _ADVISOR_SUMS}}
+                )
 
         result = []
         for s in sessions:
@@ -990,10 +1018,17 @@ class Store:
                 "cache_write_1h_tokens": agg.get("cache_write_1h_tokens", 0) or 0,
             }
             usage_incl = dict(usage)
+            advisor_incl: dict[str | None, dict[str, Any]] = {
+                a["model"]: dict(a) for a in own_advisor.get(s["id"], [])
+            }
             for child_id in descendants(s["id"]):
                 child_agg = own_agg.get(child_id, {})
                 for k in usage_incl:
                     usage_incl[k] += child_agg.get(k, 0) or 0
+                for a in own_advisor.get(child_id, []):
+                    merged = advisor_incl.setdefault(a["model"], {**a, **dict.fromkeys(_ADVISOR_SUMS, 0)})
+                    for k in _ADVISOR_SUMS:
+                        merged[k] += a[k]
             duration_s = None
             if agg.get("min_ts") is not None and agg.get("max_ts") is not None:
                 duration_s = agg["max_ts"] - agg["min_ts"]
@@ -1014,6 +1049,10 @@ class Store:
                     "duration_s": duration_s,
                     "usage": usage,
                     "usage_incl_children": usage_incl,
+                    # advisor calls, one entry per advisor model ([] = none):
+                    # billed tokens that are NOT in `usage`
+                    "advisor": own_advisor.get(s["id"], []),
+                    "advisor_incl_children": list(advisor_incl.values()),
                 }
             )
         return result

@@ -4,8 +4,8 @@ import { useSessionStats } from '../composables/useSessionStats'
 import { useSpyStore } from '../stores/spy'
 import { formatTime, formatTokens } from '../utils/format'
 import { statsForEvent, statsUpTo } from '../utils/playhead'
-import { estimateCost, formatCost } from '../utils/pricing'
-import { aggregateUsage, consumedTokens, totalConsumed } from '../utils/usage'
+import { formatCost, seriesCost } from '../utils/pricing'
+import { consumedTokens, totalConsumed } from '../utils/usage'
 
 const spy = useSpyStore()
 
@@ -47,16 +47,17 @@ const readout = computed(() => {
   const step = spy.live ? null : statsForEvent(stats.value, spy.cursorEvent?.id ?? null)
   return {
     tokens: totalConsumed(upToCursor.value),
-    cost: estimateCost(aggregateUsage(upToCursor.value), model),
+    // advisor calls included, like the cards (utils/pricing seriesCost)
+    cost: seriesCost(upToCursor.value, model),
     stepTokens: step ? consumedTokens(step) : null,
-    stepCost: step ? estimateCost(aggregateUsage([step]), step.model ?? model) : null,
+    stepCost: step ? seriesCost([step], step.model ?? model) : null,
   }
 })
 
 const readoutTitle = computed(() =>
   spy.live
-    ? 'tokens consumed and estimated cost of the session (whole: the player is LIVE)'
-    : 'tokens consumed and estimated cost up to the player position; in italics the contribution of this round trip'
+    ? 'tokens consumed and estimated cost of the session (whole: the player is LIVE), advisor calls included'
+    : 'tokens consumed and estimated cost up to the player position, advisor calls included; in italics the contribution of this round trip'
 )
 
 function onSlider(e: Event) {

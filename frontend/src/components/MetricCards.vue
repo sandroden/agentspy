@@ -9,14 +9,28 @@
  * cursor added — that is how you see what a single step costs against the
  * whole. The sub-agent row stays the run's final total: the cut is deliberately
  * about the session you are stepping through, not its children.
+ *
+ * Advisor calls (a second model re-reading the whole conversation inside a
+ * round trip) are in no usage column: consumed tokens and cost INCLUDE them,
+ * each with an explicit "of which advisor" line; peak context does not — they
+ * are billed, not context.
  */
 import { computed } from 'vue'
 import type { Session, StatsItem, Usage } from '../types'
 import { cacheWriteTiers } from '../utils/cache'
 import { formatTokens } from '../utils/format'
 import { statsForEvent, statsUpTo } from '../utils/playhead'
-import { estimateCost, formatCost } from '../utils/pricing'
-import { aggregateUsage, consumedTokens, contextTokens, peakContext, totalConsumed } from '../utils/usage'
+import { formatCost, seriesAdvisorCost, seriesCost, sessionCost } from '../utils/pricing'
+import {
+  advisorTokens,
+  aggregateUsage,
+  consumedTokens,
+  contextTokens,
+  peakContext,
+  sessionTokens,
+  totalAdvisorTokens,
+  totalConsumed,
+} from '../utils/usage'
 
 const props = defineProps<{
   stats: StatsItem[]
@@ -62,10 +76,7 @@ const roundTripsInclSub = computed(() =>
 )
 
 const subagentTokens = computed(() =>
-  props.subagents.reduce((sum, s) => {
-    const u = s.usage
-    return sum + u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
-  }, 0),
+  props.subagents.reduce((sum, s) => sum + sessionTokens(s.usage, s.advisor), 0),
 )
 
 /** Total consumed including sub-agents: the run's true integral (untouched by
@@ -76,34 +87,39 @@ const totalConsumedInclSub = computed(
 
 /** Sub-agent cost, each priced with its own model's rates. */
 const subagentCost = computed(() =>
-  props.subagents.reduce((sum, s) => sum + estimateCost(s.usage, s.model ?? props.model), 0),
+  props.subagents.reduce((sum, s) => sum + sessionCost(s, props.model), 0),
 )
 
 const featuredUsage = computed<Usage>(() => aggregateUsage(stats.value))
 
-const cost = computed(() => estimateCost(featuredUsage.value, props.model))
+const cost = computed(() => seriesCost(stats.value, props.model))
+
+/** The advisor's share of the consumed tokens and of the cost (null = the
+ *  session never called it): a labelled component, never folded in silently. */
+const advisorShare = computed(() => {
+  const tokens = totalAdvisorTokens(stats.value)
+  if (tokens === 0) return null
+  return {
+    tokens,
+    cost: seriesAdvisorCost(stats.value, props.model),
+    calls: stats.value.reduce((n, s) => n + (s.advisor?.calls ?? 0), 0),
+  }
+})
 
 /** Cost of the whole session, cursor or not: added to the sub-agents' cost for
  *  the run total. */
-const costAll = computed(() => estimateCost(aggregateUsage(props.stats), props.model))
+const costAll = computed(() => seriesCost(props.stats, props.model))
 
 /** Contribution of the round trip under the cursor: what THIS step cost, the
  *  didactic reading the cumulative total alone does not give. */
 const stepContribution = computed(() => {
   const s = stepStat.value
   if (!s || !atCursor.value) return null
-  const usage: Usage = {
-    input_tokens: s.input_tokens,
-    output_tokens: s.output_tokens,
-    cache_read_tokens: s.cache_read_tokens,
-    cache_write_tokens: s.cache_write_tokens,
-    cache_write_5m_tokens: s.cache_write_5m_tokens,
-    cache_write_1h_tokens: s.cache_write_1h_tokens,
-  }
   return {
     context: contextTokens(s),
     consumed: consumedTokens(s),
-    cost: estimateCost(usage, s.model ?? props.model),
+    cost: seriesCost([s], s.model ?? props.model),
+    advisor: advisorTokens(s.advisor),
   }
 })
 
@@ -140,7 +156,16 @@ const cacheTtlMix = computed(() => {
       <span class="label"><span class="ic">🧮</span>tokens consumed (integral)</span>
       <span class="value">{{ formatTokens(consumed) }}</span>
       <span v-if="stepContribution" class="step-note">
-        +{{ formatTokens(stepContribution.consumed) }} this step
+        +{{ formatTokens(stepContribution.consumed) }} this step<template v-if="stepContribution.advisor">
+          ({{ formatTokens(stepContribution.advisor) }} advisor)</template
+        >
+      </span>
+      <span
+        v-if="advisorShare"
+        class="advisor-note"
+        :title="`${advisorShare.calls} advisor call(s): a second model re-read the whole conversation, uncached. Billed tokens, but not context — not in the peak.`"
+      >
+        of which 🧭 advisor {{ formatTokens(advisorShare.tokens) }}
       </span>
     </div>
     <div class="card">
@@ -178,6 +203,13 @@ const cacheTtlMix = computed(() => {
       <span class="value">{{ formatCost(cost) }}</span>
       <span v-if="stepContribution" class="step-note">
         +{{ formatCost(stepContribution.cost) }} this step
+      </span>
+      <span
+        v-if="advisorShare"
+        class="advisor-note"
+        title="The advisor's input is the whole conversation at the full input price of the advisor's model (no cache), plus its output"
+      >
+        of which 🧭 advisor {{ formatCost(advisorShare.cost) }}
       </span>
     </div>
 
@@ -280,6 +312,14 @@ const cacheTtlMix = computed(() => {
 .step-note {
   font-size: 0.65rem;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* the advisor's share of a total: same colour as its badge and chart mark */
+.advisor-note {
+  font-size: 0.65rem;
+  color: var(--c-advisor);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

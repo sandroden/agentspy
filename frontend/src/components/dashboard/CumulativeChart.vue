@@ -1,16 +1,18 @@
 <script setup lang="ts">
 /**
  * "Cumulative consumption (integral)": running sum of tokens consumed per
- * round trip of the featured session (input + cache + output). Dragging
+ * round trip of the featured session (input + cache + output, plus what an
+ * advisor call inside it read and wrote: billed like the rest). Dragging
  * horizontally selects a band: the readout shows tokens consumed in that
  * interval (difference of the cumulative) and the cost estimate. Checkbox to
  * overlay the last few sessions the user visited.
  */
 import { computed, ref } from 'vue'
-import type { Session, StatsItem, Usage } from '../../types'
+import type { Session, StatsItem } from '../../types'
 import { useElementWidth } from '../../composables/useElementSize'
 import { formatTokens } from '../../utils/format'
-import { estimateCost, formatCost } from '../../utils/pricing'
+import { formatCost, seriesCost } from '../../utils/pricing'
+import { consumedTokens, totalAdvisorTokens } from '../../utils/usage'
 
 interface Series {
   session: Session
@@ -34,9 +36,8 @@ const margin = { top: 14, right: 16, bottom: 26, left: 52 }
  * line charts — and what makes it load the other sessions' stats at all. */
 const showOthers = defineModel<boolean>('showOthers', { default: false })
 
-function consumed(s: StatsItem): number {
-  return s.input_tokens + s.cache_read_tokens + s.cache_write_tokens + s.output_tokens
-}
+/** Context + output + what an advisor call read and wrote: all that was billed. */
+const consumed = consumedTokens
 
 const featured = computed(() => props.series.find((s) => s.featured) ?? null)
 
@@ -158,27 +159,6 @@ const selection = computed(() => {
   const i1 = nearestIndex(x1)
   if (i1 < i0) return null
   const slice = stats.slice(i0, i1 + 1)
-  const usage: Usage = slice.reduce(
-    (acc, s) => ({
-      input_tokens: acc.input_tokens + s.input_tokens,
-      output_tokens: acc.output_tokens + s.output_tokens,
-      cache_read_tokens: acc.cache_read_tokens + s.cache_read_tokens,
-      cache_write_tokens: acc.cache_write_tokens + s.cache_write_tokens,
-      // the selection's cost depends on the cache-write TTL (1h = 2×input,
-      // 5m = 1.25×): without the tiers the estimate would fall entirely on the
-      // cheap tier
-      cache_write_5m_tokens: (acc.cache_write_5m_tokens ?? 0) + (s.cache_write_5m_tokens ?? 0),
-      cache_write_1h_tokens: (acc.cache_write_1h_tokens ?? 0) + (s.cache_write_1h_tokens ?? 0),
-    }),
-    {
-      input_tokens: 0,
-      output_tokens: 0,
-      cache_read_tokens: 0,
-      cache_write_tokens: 0,
-      cache_write_5m_tokens: 0,
-      cache_write_1h_tokens: 0,
-    }
-  )
   const tokens = slice.reduce((sum, s) => sum + consumed(s), 0)
   return {
     px0: xFor(i0),
@@ -186,7 +166,10 @@ const selection = computed(() => {
     i0,
     i1,
     tokens,
-    cost: estimateCost(usage, props.featuredModel),
+    // usage at the session's rates (cache-write TTLs included) plus the advisor
+    // calls made inside the stretch, at the advisor's
+    cost: seriesCost(slice, props.featuredModel),
+    advisor: totalAdvisorTokens(slice),
   }
 })
 
@@ -214,6 +197,9 @@ const hasOthers = computed(() =>
             round trip {{ selection.i0 }}–{{ selection.i1 }}:
             <b>{{ formatTokens(selection.tokens) }}</b> tokens ·
             <b>{{ formatCost(selection.cost) }}</b>
+            <template v-if="selection.advisor">
+              · of which advisor {{ formatTokens(selection.advisor) }} tok</template
+            >
           </template>
           <template v-else>drag over the chart to measure an interval</template>
         </span>

@@ -1138,3 +1138,45 @@ def test_advisor_migration_is_skipped_by_a_provider_without_the_notion(tmp_path)
     assert not any("payload" in sql.lower() for sql in statements)
     assert store.get_session_stats("s1")[0]["advisor"] is None
     store.close()
+
+
+def test_sessions_sum_the_advisor_apart_from_the_usage(tmp_path):
+    """The advisor's tokens are billed but are not context: they never enter
+    `usage`, and are summed per advisor model (each priced at its own rates)."""
+    store = Store(tmp_path / "adv4.db")
+    store.upsert_session("parent", started_at=1.0)
+    store.upsert_session("child", started_at=2.0, parent_session_id="parent")
+    store.upsert_session("plain", started_at=3.0)
+    for session_id, ts in (("parent", 1.0), ("parent", 2.0), ("child", 3.0)):
+        store.insert_event(
+            session_id=session_id, kind="round_trip", ts_start=ts, ts_end=ts + 0.5,
+            input_tokens=2, output_tokens=2304, payload=_advisor_payload(),
+        )
+    other = _advisor_payload()
+    other["response"]["usage"]["iterations"][1]["model"] = "claude-opus-4-8"
+    store.insert_event(
+        session_id="child", kind="round_trip", ts_start=4.0, ts_end=4.5, payload=other,
+    )
+    store.insert_event(
+        session_id="plain", kind="round_trip", ts_start=5.0, ts_end=5.5, input_tokens=7,
+        payload=_advisor_payload(iteration=False),
+    )
+
+    def totals(model, calls):
+        return {"model": model, "calls": calls, "input_tokens": 97763 * calls,
+                "cache_read_tokens": 0, "output_tokens": 3926 * calls}
+
+    sessions = {s["id"]: s for s in store.get_sessions()}
+    assert sessions["parent"]["advisor"] == [totals("claude-opus-5", 2)]
+    assert sessions["parent"]["usage"]["output_tokens"] == 2 * 2304  # not folded in
+    assert sessions["child"]["advisor"] == [totals("claude-opus-4-8", 1), totals("claude-opus-5", 1)]
+    assert sessions["parent"]["advisor_incl_children"] == [
+        totals("claude-opus-5", 3), totals("claude-opus-4-8", 1),
+    ]
+    assert sessions["plain"]["advisor"] == [] and sessions["plain"]["advisor_incl_children"] == []
+    # the ingest path asks for ONE session: same numbers
+    assert store.get_sessions("parent")[0]["advisor_incl_children"] == (
+        sessions["parent"]["advisor_incl_children"]
+    )
+    assert store.get_sessions("child")[0]["advisor"] == sessions["child"]["advisor"]
+    store.close()

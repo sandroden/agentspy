@@ -9,6 +9,7 @@ import { computed } from 'vue'
 import type { AdvisorCall, Usage } from '../../types'
 import { formatTokens } from '../../utils/format'
 import { abbreviateModel } from '../../utils/model'
+import { advisorCost, formatCost } from '../../utils/pricing'
 import ContextGauge from './ContextGauge.vue'
 
 const props = defineProps<{
@@ -50,6 +51,9 @@ const cached = computed(() => props.advisor.cache_read_tokens > 0)
       <span v-if="cached">{{ formatTokens(advisor.cache_read_tokens) }} from cache</span>
       <span v-else class="uncached">uncached</span>
       · <b>{{ formatTokens(advisor.output_tokens) }}</b> out
+      <span class="pass-cost" title="Estimated at the advisor model's rates: the whole conversation as full-price input, plus its output">
+        · ≈ {{ formatCost(advisorCost(advisor)) }}
+      </span>
     </div>
     <p v-if="advisor.result === 'readable' && advisor.snippet" class="pass-text">{{ advisor.snippet }}</p>
     <p
@@ -131,6 +135,11 @@ const cached = computed(() => props.advisor.cache_read_tokens > 0)
 
 .pass-usage b {
   color: var(--text);
+}
+
+.pass-cost {
+  color: var(--text);
+  white-space: nowrap;
 }
 
 .uncached {

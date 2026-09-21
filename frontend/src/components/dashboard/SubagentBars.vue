@@ -1,20 +1,20 @@
 <script setup lang="ts">
 /**
  * Horizontal bars for subagents (child sessions): length = total tokens used
- * (usage of that session alone), color by model. Click opens the session.
+ * (usage of that session alone, its advisor calls included), color by model. Click opens the session.
  * The panel hides itself if there are no children.
  */
 import { computed } from 'vue'
 import type { Session } from '../../types'
 import { abbreviateModel, modelColor } from '../../utils/model'
 import { formatTokens } from '../../utils/format'
+import { sessionTokens } from '../../utils/usage'
 
 const props = defineProps<{ subagents: Session[] }>()
 const emit = defineEmits<{ (e: 'open', sessionId: string): void }>()
 
 function totalTokens(s: Session): number {
-  const u = s.usage
-  return u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
+  return sessionTokens(s.usage, s.advisor)
 }
 
 const rows = computed(() => {

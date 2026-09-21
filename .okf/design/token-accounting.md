@@ -54,7 +54,38 @@ pass: in the timeline a sub-card of its own under the round trip card
 to the chip of the call; in the detail panel a second donut — 0% from
 cache — beside the main model's ~99%, and an iterations table; in the
 context chart a pink diamond around the point, which does not move.
-The totals and the cost estimate do not count it yet.
+
+**How it enters the totals** — as a separate, labelled component, never
+folded into `input_tokens`:
+
+- *context* (`contextTokens`, peak, gauge, context and composition charts):
+  never. Occupancy stays what it is.
+- *consumed* (`consumedTokens`, the integral, the cumulative chart, the
+  session totals in header / sidebar / sub-agent bars): yes — everything
+  the round trip was billed for — with an "of which 🧭 advisor N" line on
+  the card.
+- *cost*: `advisorCost()` prices the advisor's input at the **full input
+  rate of the advisor's own model** (no cache; a cache read would be
+  priced as such should it ever appear), its output at the output rate;
+  an unknown or missing model falls back like `pricingFor` (the session's
+  model, then the opus tier). It is kept out of `estimateCost(usage)`:
+  `seriesCost()` / `sessionCost()` add the two, and the cost card shows
+  "of which 🧭 advisor $N". For sessions the server sums the records apart
+  (`advisor` / `advisor_incl_children`, one entry per advisor model — see
+  [REST API](/interfaces/rest-api.md)), so sub-agents that call the
+  advisor are priced too (6 of the 22 calls).
+- *still out*: the third pass, the main model re-reading the prompt after
+  the advice (96,462 cache-read + 958 written in the example). It is
+  throughput of the same kind as the multi-pass thinking turns, which
+  option A leaves out on purpose; ~$0.05 against the advisor's $0.59 on
+  that round trip.
+
+What it changes, measured: event 2390 goes from $0.118 to $0.705
+(97,763 × $5/M + 3,926 × $25/M = $0.587 for the advisor alone); session
+`20103e96…` — 7 advisor calls, 1.03M tokens re-read uncached — gains $5.70
+on a $48.28 estimate. An uncached re-read of the whole conversation costs
+10× the cached one the main model pays at every round trip: that is the
+lesson the separate line is there to teach.
 
 # Cache write: the TTL is part of the data
 
@@ -113,6 +144,7 @@ projection.
 
 The subagents' tokens (child sessions) are aggregated into the parent
 session (`get_sessions` computes the aggregates including recursive
-descendants — see [SQLite schema](/interfaces/sqlite-schema.md)). The
+descendants — see [SQLite schema](/interfaces/sqlite-schema.md)); the
+advisor calls are aggregated next to them, never into them. The
 "cumulative consumption" in the dashboard is the integral of the tokens
 over time.

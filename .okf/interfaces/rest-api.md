@@ -14,7 +14,7 @@ Served by the [collector server](/components/collector-server.md) on
 
 | Endpoint | Response |
 |----------|----------|
-| `GET /api/sessions` | Session list with aggregates: own tokens **and** including subagents, duration, turn count, round trips, live, tag. |
+| `GET /api/sessions` | Session list with aggregates: own tokens **and** including subagents, duration, turn count, round trips, live, tag. The advisor calls are summed apart — `advisor` / `advisor_incl_children`: `[{model, calls, input_tokens, cache_read_tokens, output_tokens}]`, one entry per advisor model, `[]` when none — because they are billed but are not in `usage`. |
 | `GET /api/sessions/{id}/events` | Lightweight event summaries (without payload), ordered by `ts_start`. Served from the persisted [event summaries](/interfaces/sqlite-schema.md): the payloads are not read. |
 | `GET /api/events/{id}` | Full event row with the complete payload (lazy-loaded on click). 404 if absent. |
 | `GET /api/events/{id}/artifact?key=<kind>\|<path>` | Content of a single context artifact of that round trip (`{kind, label, path, media_type, format, content, images, chars}`), read on demand. 400 without `key`, 404 if the artifact is not in that body. |

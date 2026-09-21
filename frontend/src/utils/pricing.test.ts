@@ -1,6 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { pricingFor, estimateCost, formatCost } from './pricing'
-import type { Usage } from '../types'
+import {
+  advisorCost,
+  estimateCost,
+  formatCost,
+  pricingFor,
+  seriesAdvisorCost,
+  seriesCost,
+  sessionCost,
+} from './pricing'
+import type { Session, StatsItem, Usage } from '../types'
 
 describe('pricingFor', () => {
   it('maps each family to its tier', () => {
@@ -112,5 +120,55 @@ describe('formatCost', () => {
     expect(formatCost(0.0001234)).toBe('$0.0001')
     expect(formatCost(0.018125)).toBe('$0.018')
     expect(formatCost(12.345)).toBe('$12.35')
+  })
+})
+
+describe('advisor cost', () => {
+  const stat = (partial: Partial<StatsItem>): StatsItem => ({
+    event_id: 1, turn_index: 1, ts_start: 0, ttfb_s: null, duration_s: null, model: 'claude-sonnet-5',
+    status: 200, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0,
+    cache_write_5m_tokens: null, cache_write_1h_tokens: null, system_chars: null, tools_chars: null,
+    messages_chars: null, ...partial,
+  })
+  // event 2390 of the live DB
+  const advisor = { model: 'claude-opus-5', calls: 1, input_tokens: 97763, cache_read_tokens: 0, output_tokens: 3926 }
+
+  it('is the whole conversation at the full input price of the ADVISOR model, plus its output', () => {
+    // 97,763 × $5/M + 3,926 × $25/M — not the $0.5/M of a cache read
+    expect(advisorCost(advisor)).toBeCloseTo(0.488815 + 0.09815, 6)
+    expect(advisorCost(null)).toBe(0)
+  })
+
+  it('falls back like any unknown model: the given one, then the opus tier', () => {
+    const anonymous = { ...advisor, model: null }
+    expect(advisorCost(anonymous, 'claude-sonnet-5')).toBeCloseTo((97763 * 2 + 3926 * 10) / 1e6, 6)
+    expect(advisorCost(anonymous)).toBeCloseTo(advisorCost(advisor), 6)
+    expect(advisorCost({ ...advisor, model: 'some-new-model' })).toBeCloseTo(advisorCost(advisor), 6)
+  })
+
+  it('would price a cached read as a cache read, should one ever appear', () => {
+    const cached = { ...advisor, input_tokens: 763, cache_read_tokens: 97000 }
+    expect(advisorCost(cached)).toBeCloseTo((763 * 5 + 97000 * 0.5 + 3926 * 25) / 1e6, 6)
+  })
+
+  it('is ADDED to the usage cost of a series, each at its own rates', () => {
+    const plain = stat({ input_tokens: 1000, output_tokens: 100 })
+    const withAdvisor = stat({ input_tokens: 1000, output_tokens: 100, advisor: { ...advisor, result: 'redacted' } })
+    const usageOnly = seriesCost([plain, plain], 'claude-sonnet-5')
+    expect(usageOnly).toBeCloseTo((2000 * 2 + 200 * 10) / 1e6, 9)
+    expect(seriesAdvisorCost([plain, withAdvisor], 'claude-sonnet-5')).toBeCloseTo(advisorCost(advisor), 9)
+    expect(seriesCost([plain, withAdvisor], 'claude-sonnet-5')).toBeCloseTo(usageOnly + advisorCost(advisor), 9)
+  })
+
+  it('enters a session aggregate the same way, and tolerates an older collector', () => {
+    const usage: Usage = {
+      input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0, cache_write_tokens: 0,
+      cache_write_5m_tokens: 0, cache_write_1h_tokens: 0,
+    }
+    const session = { model: 'claude-sonnet-5', usage } as Session
+    expect(sessionCost(session)).toBeCloseTo(estimateCost(usage, 'claude-sonnet-5'), 9)
+    expect(sessionCost({ ...session, advisor: [advisor, advisor] })).toBeCloseTo(
+      estimateCost(usage, 'claude-sonnet-5') + 2 * advisorCost(advisor), 9,
+    )
   })
 })

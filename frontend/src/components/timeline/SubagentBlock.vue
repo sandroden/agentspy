@@ -7,6 +7,7 @@ import { computed } from 'vue'
 import { useSpyStore } from '../../stores/spy'
 import { formatTime, formatTokens } from '../../utils/format'
 import { SUBAGENT_CAPTION } from '../../utils/caption'
+import { sessionTokens } from '../../utils/usage'
 
 const props = defineProps<{
   data: {
@@ -23,8 +24,7 @@ const childTokens = computed<number | null>(() => {
   if (!props.data.childId) return null
   const s = spy.sessions[props.data.childId]
   if (!s) return null
-  const u = s.usage_incl_children
-  return u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
+  return sessionTokens(s.usage_incl_children, s.advisor_incl_children)
 })
 </script>
 

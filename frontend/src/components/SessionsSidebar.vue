@@ -7,6 +7,7 @@ import { useTheme } from '../composables/useTheme'
 import { formatTokens } from '../utils/format'
 import { abbreviateModel } from '../utils/model'
 import { tagColor } from '../utils/tag'
+import { sessionTokens } from '../utils/usage'
 import type { Session } from '../types'
 
 const spy = useSpyStore()
@@ -171,8 +172,7 @@ async function confirmDelete() {
 }
 
 function totalTokens(s: Session): number {
-  const u = s.usage_incl_children
-  return u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
+  return sessionTokens(s.usage_incl_children, s.advisor_incl_children)
 }
 
 const onDashboard = computed(() => route.path === '/')

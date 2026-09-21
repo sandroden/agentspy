@@ -324,7 +324,8 @@ function scrollToSubagents() {
             <h2>Cumulative consumption (integral)</h2>
             <p class="panel-sub">
               The accumulating total burned: this — not the peak — is what determines the cost. Drag
-              to measure how much a stretch of the conversation cost.
+              to measure how much a stretch of the conversation cost. A round trip that called the
+              advisor jumps by the whole conversation once more: the second model's reading is billed too.
             </p>
           </div>
           <CumulativeChart

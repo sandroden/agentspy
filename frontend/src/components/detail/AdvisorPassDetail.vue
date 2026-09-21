@@ -13,6 +13,7 @@ import type { EventDetail } from '../../types'
 import { advisorPassTokens, advisorResult, splitAdvisorResponse, usageIterations } from '../../utils/advisor'
 import { formatTokens } from '../../utils/format'
 import { abbreviateModel } from '../../utils/model'
+import { advisorCost, estimateCost, formatCost } from '../../utils/pricing'
 import ContentBlock from './ContentBlock.vue'
 import UsageDonut from './UsageDonut.vue'
 
@@ -29,6 +30,13 @@ const pass = computed(() => advisorPassTokens(usageIterations(response.value.usa
 const exchanges = computed(() =>
   splitAdvisorResponse((response.value.message ?? response.value.body ?? {}).content),
 )
+
+/** The pass's own cost against the whole round trip's (utils/pricing). */
+const cost = computed(() => {
+  if (!pass.value) return null
+  const advisor = advisorCost(pass.value, props.detail.model)
+  return { advisor, total: estimateCost(props.detail.usage, props.detail.model) + advisor }
+})
 
 /** Size of what was forwarded: the same figures the ↑ Request tab is built on. */
 const transcript = computed(() => {
@@ -67,6 +75,12 @@ function chars(n: number): string {
               <b>{{ formatTokens(pass.input_tokens + pass.cache_read_tokens) }}</b> in ·
               {{ pass.cache_read_tokens > 0 ? `${formatTokens(pass.cache_read_tokens)} from cache` : 'uncached' }} ·
               <b>{{ formatTokens(pass.output_tokens) }}</b> out
+            </td>
+          </tr>
+          <tr v-if="cost">
+            <td>estimated cost</td>
+            <td title="The advisor at its own model's rates (whole conversation as full-price input + its output), against the whole round trip">
+              ≈ <b>{{ formatCost(cost.advisor) }}</b> of the round trip's {{ formatCost(cost.total) }}
             </td>
           </tr>
         </tbody>

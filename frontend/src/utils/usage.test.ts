@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { aggregateUsage, consumedTokens, contextTokens, peakContext, totalConsumed } from './usage'
+import {
+  advisorTokens,
+  aggregateUsage,
+  consumedTokens,
+  contextTokens,
+  peakContext,
+  sessionTokens,
+  totalAdvisorTokens,
+  totalConsumed,
+} from './usage'
 import type { StatsItem } from '../types'
 
 function rt(partial: Partial<StatsItem>): StatsItem {
@@ -54,5 +63,40 @@ describe('token totals', () => {
     expect(u.cache_write_5m_tokens).toBe(0)
     expect(u.cache_write_1h_tokens).toBe(0)
     expect(u.cache_write_tokens).toBe(120)
+  })
+})
+
+describe('advisor tokens', () => {
+  // event 2390 of the live DB: 97,763 read uncached + 3,926 written by the advisor
+  const advisor = {
+    model: 'claude-opus-5',
+    calls: 1,
+    input_tokens: 97763,
+    cache_read_tokens: 0,
+    output_tokens: 3926,
+    result: 'redacted' as const,
+  }
+  const C = rt({ input_tokens: 2, cache_read_tokens: 95199, cache_write_tokens: 1263, output_tokens: 2304, advisor })
+
+  it('are billed, so consumed — but never context', () => {
+    expect(contextTokens(C)).toBe(96464)
+    expect(peakContext([C])).toBe(96464)
+    expect(consumedTokens(C)).toBe(96464 + 2304 + 101689)
+    expect(totalConsumed([A, C])).toBe(1350 + 98768 + 101689)
+  })
+
+  it('stay a labelled share, out of the aggregated usage', () => {
+    expect(totalAdvisorTokens([A, C, B])).toBe(101689)
+    expect(totalAdvisorTokens([A, B])).toBe(0)
+    expect(aggregateUsage([C]).input_tokens).toBe(2)
+    expect(aggregateUsage([C]).output_tokens).toBe(2304)
+  })
+
+  it('enter a session total next to its usage', () => {
+    const usage = aggregateUsage([C])
+    expect(sessionTokens(usage)).toBe(98768)
+    expect(sessionTokens(usage, [])).toBe(98768)
+    expect(sessionTokens(usage, [advisor, { ...advisor, model: 'claude-opus-4-8' }])).toBe(98768 + 2 * 101689)
+    expect(advisorTokens(null)).toBe(0)
   })
 })

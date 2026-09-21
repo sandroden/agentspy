@@ -27,6 +27,13 @@ export interface Usage {
   cache_write_1h_tokens: number | null
 }
 
+/** Advisor calls summed over a session, one entry per advisor model (each is
+ *  priced at its own rates). Billed tokens that are NOT in the session's Usage. */
+export type AdvisorTotals = Pick<
+  AdvisorCall,
+  'model' | 'calls' | 'input_tokens' | 'cache_read_tokens' | 'output_tokens'
+>
+
 export interface Session {
   id: string
   tag: string | null
@@ -51,6 +58,10 @@ export interface Session {
   usage: Usage
   /** tokens for this session plus all its descendants (subagents). */
   usage_incl_children: Usage
+  /** advisor calls of this session alone ([] = none; absent from an older collector). */
+  advisor?: AdvisorTotals[]
+  /** advisor calls of this session plus all its descendants. */
+  advisor_incl_children?: AdvisorTotals[]
 }
 
 export type EventKind = 'round_trip' | 'hook' | 'mcp'
