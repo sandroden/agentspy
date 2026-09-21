@@ -47,6 +47,9 @@ const trigger = computed(() => {
 const selected = computed(() => spy.selectedEventId === props.event.id)
 const isError = computed(() => props.event.status != null && props.event.status !== 200)
 const caption = computed(() => mechanicalCaption(props.event))
+/** The call with which Claude Code summarizes the conversation (auto-compact or
+ * /compact): a round trip of this session, but not an answer to the prompt. */
+const isCompaction = computed(() => props.event.subkind === 'compaction')
 
 /** Best-effort: only if the full payload is already cached (previous click). */
 const hasThinking = computed(() => {
@@ -135,6 +138,12 @@ function openInventory() {
           <span class="rt-num">round trip {{ rtIndex }}/{{ rtTotal }}</span>
           <span class="time">{{ formatTime(event.ts_start) }}</span>
           <span class="dur">{{ formatDuration(event.duration_s) }}</span>
+          <span
+            v-if="isCompaction"
+            class="compaction"
+            title="Claude Code asked the model to summarize the conversation; the next round trip restarts from the summary"
+            >🗜️ compaction</span
+          >
           <span v-if="hasThinking" class="thinking">🧠 thinking</span>
           <span v-if="isError" class="status-badge">status {{ event.status }}</span>
           <ContextGauge :usage="event.usage" :model="event.model" class="ctx" />
@@ -169,6 +178,9 @@ function openInventory() {
           <span v-if="tool.hint" class="tool-hint">{{ tool.hint }}</span>
         </div>
       </template>
+      <div v-else-if="isCompaction" class="final-tag final-tag--compaction">
+        🗜️ Summary — replaces the conversation
+      </div>
       <div v-else class="final-tag">✅ Final answer — no more tools</div>
     </div>
   </div>
@@ -286,6 +298,16 @@ function openInventory() {
   font-family: 'Inter', sans-serif;
 }
 
+/* compaction call: same violet as the dashboard's compaction marker */
+.compaction {
+  color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 14%, transparent);
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-family: 'Inter', sans-serif;
+  font-weight: 600;
+}
+
 .status-badge {
   color: #fff;
   background-color: var(--danger);
@@ -345,6 +367,11 @@ function openInventory() {
   padding: 4px 10px;
   border-radius: 99px;
   width: fit-content;
+}
+
+.final-tag--compaction {
+  color: color-mix(in srgb, var(--accent) 70%, var(--text));
+  background-color: color-mix(in srgb, var(--accent) 14%, var(--panel-alt));
 }
 
 /* User attachments (@file / images): inside the blue bubble, below the text. */

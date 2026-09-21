@@ -20,6 +20,9 @@ the rules described in `.okf/design/correlation.md`, in order of strength:
    ``parent_session_id``, attached to the parent via the ``tool_use_id`` of the
    Task/Agent call (same mechanism as point 1) or, if the hook payload already
    provides it explicitly, via ``parent_session_id``.
+6. **Compaction call** (``AgentRuntime.is_compaction``): the request that
+   summarizes the conversation goes to the session named by the session header,
+   when that session is known via hooks, and is flagged ``subkind='compaction'``.
 
 Known limits (MVP, they degrade without breaking):
 * Without any hook, all sessions are synthetic (``syn-<fingerprint[:12]>``)
@@ -47,6 +50,11 @@ import json
 from dataclasses import dataclass, field
 
 from .runtimes import AgentRuntime, get_runtime
+
+
+# `subkind` of the round trip with which the runtime compacts the conversation
+# (hooks use the column for the hook name, mcp for "<server>:<method>").
+COMPACTION_SUBKIND = "compaction"
 
 
 def _strip_volatile(obj):
@@ -303,6 +311,34 @@ class Correlator:
 
         session_id = self.fingerprint_to_session.get(fp) if fp else None
         is_new_session = False
+
+        # Compaction call: a step of the MAIN line (its input is the main
+        # history, its output opens the next main-line request), but sent with
+        # a different `system` (no advisor section), hence with a fingerprint
+        # of its own: left to the rules below it would open a synthetic service
+        # session. When the header names a session already known via hooks (same
+        # guard as the nesting below: the parent must exist as a row) it goes
+        # straight to that session, in the turn it is in — an auto-compact
+        # fires right after the UserPromptSubmit, so that IS its turn.
+        # Strictly on `is_compaction`: the same header rides on sub-agent
+        # traffic, which has to stay synthetic until its PreToolUse merges it.
+        # The fingerprint IS registered for the real session: `rehydrate` maps
+        # every stored round trip's fingerprint to its session anyway, so not
+        # doing it live would make the correlation differ across a restart; a
+        # retried compaction (same request) then takes the ordinary path; and
+        # it cannot capture anything else — measured, the fingerprint is shared
+        # by the retries only, and after the compaction `messages[0]` is the
+        # summary, so the main line moves on to a new one.
+        # Known limit: a sub-agent compacting its own context carries the
+        # PARENT's id in the header and is attributed to the parent.
+        compaction = self.runtime.is_compaction((record.get("request") or {}).get("body"))
+        if compaction and session_id is None and session_key:
+            mother = self.session_state.get(session_key)
+            if mother is not None and mother.has_hooks:
+                session_id = session_key
+                if fp:
+                    self.fingerprint_to_session[fp] = session_id
+
         if session_id is None:
             session_id = f"syn-{fp[:12]}" if fp else f"syn-unknown-{id(record)}"
             if fp:
@@ -313,8 +349,13 @@ class Correlator:
         # user message matches a prompt announced by UserPromptSubmit belongs to
         # that real session. It covers conversations without tool calls, where
         # the join by tool_use_id will never fire.
+        # Not for a compaction: a /compact leaves the user's last prompt in the
+        # message the instruction is appended to, and consuming the pending
+        # prompt here would take it away from the first post-compaction round
+        # trip — a NEW conversation by fingerprint, which has only this rule to
+        # find its session until a tool call.
         merged_from: list[str] = []
-        if session_id.startswith("syn-") and messages:
+        if session_id.startswith("syn-") and messages and not compaction:
             last_message = self.runtime.last_user_message(messages)
             if last_message is not None:
                 real_sid = self._match_pending_prompt(last_message.get("content"), session_key)
@@ -347,8 +388,10 @@ class Correlator:
             if mother is not None and mother.has_hooks:
                 state.parent_session_id = session_key
 
+        # heuristic turns; never for a compaction — the summary instruction is
+        # not something the user typed
         is_new_turn = False
-        if not state.has_hooks:
+        if not state.has_hooks and not compaction:
             last_message = self.runtime.last_user_message(messages) if messages else None
             if last_message is not None:
                 content = last_message.get("content")
@@ -377,6 +420,9 @@ class Correlator:
             "is_new_session": is_new_session,
             "is_new_turn": is_new_turn,
             "merged_from": merged_from,
+            # what the caller stores in the event's `subkind`, wherever the
+            # round trip landed (real session, or synthetic as a fallback)
+            "subkind": COMPACTION_SUBKIND if compaction else None,
         }
 
     # -- hook events ------------------------------------------------------

@@ -16,6 +16,7 @@ import { useElementWidth } from '../../composables/useElementSize'
 import { cacheWriteTiers } from '../../utils/cache'
 import { formatTokens } from '../../utils/format'
 import { anchorIndex, isFailedRoundTrip, okRuns } from '../../utils/roundTrips'
+import { isCompactionCall } from '../../utils/compaction'
 
 const props = defineProps<{
   stats: StatsItem[]
@@ -220,6 +221,9 @@ const hasData = computed(() => props.stats.length > 0)
         :style="{ left: tooltip.x + 'px' }"
       >
         <strong>turn {{ tooltip.item.turn_index ?? '—' }}</strong>
+        <span v-if="isCompactionCall(tooltip.item)" class="tooltip-compaction">
+          compaction call · summarizes the conversation
+        </span>
         <span v-if="isFailedRoundTrip(tooltip.item)" class="tooltip-error">
           HTTP {{ tooltip.item.status }} · call failed, no usage
         </span>
@@ -320,6 +324,10 @@ const hasData = computed(() => props.stats.length > 0)
 
 .tooltip-error {
   color: var(--c-tool);
+}
+
+.tooltip-compaction {
+  color: var(--accent);
 }
 
 .tooltip .row {

@@ -3,9 +3,7 @@ type: Design
 title: Adapter layers — provider and agent runtime
 description: Two axes of specialization (providers/ for the LLM protocol, runtimes/ for the coding-agent conventions) behind which all of the backend's Anthropic/Claude Code knowledge is confined.
 tags: [design, extensibility, provider, runtime]
-generated:
-  by: process:okf-migrate
-  at: 2026-07-16T00:00:00Z
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
 ---
 
 The backend's coupling to "Claude Code talking to Anthropic" lives on two
@@ -60,7 +58,11 @@ field.
 `tool_hint`, `command_snippet`, `extract_artifacts`) + one concrete
 parser with a default, `extract_artifact_content(body, key)` (the content
 of a single artifact, for the reader in the UI: returns `None` — "not
-available" — for a runtime that does not implement it). The Claude Code
+available" — for a runtime that does not implement it). Two more
+concrete questions a runtime may ignore: `service_label(body)` (which CLI
+machinery a request belongs to, default `None`) and `is_compaction(body)`
+(is this the call that summarizes the conversation? default `False`) —
+see [service traffic](/design/service-traffic.md). The Claude Code
 artifact inventory (formerly `context_artifacts.py`) is now
 `runtimes/claude_code_artifacts.py`, an implementation detail of
 `ClaudeCodeRuntime`.

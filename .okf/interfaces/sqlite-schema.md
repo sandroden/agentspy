@@ -22,7 +22,8 @@ sessions(id TEXT PK,            -- Claude Code session_id or synthetic syn-<fp>
 
 events(id INTEGER PK,
        session_id TEXT, kind TEXT,     -- round_trip | hook | mcp
-       subkind TEXT,                   -- hook_event_name / <server>:<method>
+       subkind TEXT,                   -- hook: hook_event_name; mcp: <server>:<method>;
+                                       -- round_trip: NULL, or 'compaction'
        turn_index INTEGER, agent_id TEXT,
        ts_start REAL, ts_end REAL, ttfb_s REAL,
        model TEXT, status INTEGER, stop_reason TEXT,
@@ -95,6 +96,18 @@ Measured on the copy (950 MB, 2485 events): backfill 9 s with a peak RSS
 of 88 MB and +3 MB of DB; `/events` + `/stats` byte-identical to the
 previous implementation on all 98 sessions; server peak ~104 MB after 6+6
 concurrent reads of the big session (was ~8 GB).
+
+# `subkind` on round trips
+
+Unused by round trips until the compaction call: `'compaction'` flags the
+request with which the runtime summarizes the conversation (see
+[correlation](/design/correlation.md), rule 6); every other round trip
+keeps `NULL`. It reuses the existing column on purpose — **never add
+columns to `events`** (a column added after `payload` sits behind its
+overflow chain) — and it is a light column: `/events` and `/stats` expose
+it without opening a payload, and the summary shape does not change, so
+no `SUMMARY_VERSION` bump. `subkind` is part of the `dedup_key` below: a
+compaction call re-ingested through the same code gets the same key.
 
 # Event idempotency
 

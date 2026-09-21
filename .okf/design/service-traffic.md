@@ -3,9 +3,7 @@ type: Design Note
 title: Recognizing CLI service traffic
 description: The CLI spends model calls on its own machinery (safety, suggestions, titles, probes); each kind is told apart by discriminants read off the live DB, and named in the session title.
 tags: [service, sessions, recognition, teaching]
-generated:
-  by: process:okf-migrate
-  at: 2026-07-31T00:00:00Z
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
 ---
 
 A synthetic session bound to a real parent is not a conversation: it is the
@@ -29,6 +27,7 @@ Measured on the live DB (624 round trips), never guessed. Encoded in
 | `title` | the conversation wrapped in `<session>…</session>` | 8 sessions |
 | `agent sdk` | system opens with `You are a Claude agent, built on…Agent SDK` | 16 rt / 8 sessions |
 | `quota` | `max_tokens: 1` (the body is literally `"quota"`) | 16 rt / 5 sessions |
+| `compaction` | the LAST user message has a text block opening with `CRITICAL: Respond with TEXT ONLY…` and containing `Your task is to create a detailed summary of the conversation so far` | 4 rt / 3 sessions (2026-09-21, 1303 round trips scanned, no other hit) |
 
 The two safety stages are the prompt's own vocabulary, not our naming: *"Stage
 1 does NOT apply user intent or ALLOW exceptions — stage 2 will handle
@@ -39,6 +38,30 @@ gives round trips of 9 output tokens.
 The system prompt is matched **block by block**, not on the concatenation:
 Claude Code sends `system` as a list whose first block is the billing header,
 so the prompt that identifies the traffic is never at offset 0.
+
+# Compaction is not service traffic
+
+The last row is the odd one: the compaction call is a step of the main
+conversation, not machinery running beside it. `is_compaction` is a
+recognizer of its own (`AgentRuntime.is_compaction`, False by default for
+the other runtimes) and its first consumer is the
+[Correlator](/design/correlation.md), which attributes the call to the
+session it compacts and flags it `subkind='compaction'`. In
+`service_label` the label is a safety net, not a path ingest normally
+takes: a title is only given to a synthetic session nested under a hooked
+parent, and that is exactly the case the Correlator now routes to the
+parent. Live it takes an edge case (a call recorded while its parent was
+not yet known via hooks, nested when its retry arrives); otherwise it is
+the label backfill that writes it, on calls recorded before the rule.
+
+It reads the **last** user message only, and only a block that *opens*
+with the instruction (both phrases required: the opening line alone is
+shared with other "no tools" prompts). After a compaction the instruction
+is gone from the history, but a conversation *about* compaction — or a
+user pasting the prompt — carries the same sentences elsewhere. For the
+same reason it comes **before** `suggestions` and `title` in
+`service_label`: their markers are searched in the whole history, which a
+compaction call carries in full.
 
 # Why the generic label survives
 
@@ -87,6 +110,9 @@ proportional to what is left unrecognized, not to the DB.
 - Recognition is by prefix on the prompts and by marker: a rewording of the
   opening words of a service prompt makes the traffic fall back to `service`
   (degradation, not an error).
+- The compaction recognizer depends on the wording of the summary
+  instruction (measured on cli 2.1.x): reworded, the call goes back to a
+  generic `service` synthetic session, as before.
 - The `sub-agent` badge in the UI is `!!parent_session_id`, so it still covers
   both real Task subagents and these synthetic sessions — a separate concern
   from the label, see the TTL note in

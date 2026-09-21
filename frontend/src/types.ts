@@ -62,7 +62,11 @@ export type EventKind = 'round_trip' | 'hook' | 'mcp'
 export interface EventSummary {
   id: number
   kind: EventKind
-  /** hook_event_name for kind='hook', "<server>:<method>" for kind='mcp', null for round_trip. */
+  /**
+   * hook_event_name for kind='hook', "<server>:<method>" for kind='mcp'; for a
+   * round trip null, or 'compaction' for the call that summarizes the
+   * conversation (see utils/compaction).
+   */
   subkind: string | null
   session_id: string | null
   turn_index: number | null
@@ -151,6 +155,8 @@ export interface EventDetail extends EventSummary {
 /** Series point for the context-fill panel (one round trip). */
 export interface StatsItem {
   event_id: number
+  /** null, or 'compaction' for the call that summarizes the conversation. */
+  subkind?: string | null
   turn_index: number | null
   ts_start: number | null
   ttfb_s: number | null

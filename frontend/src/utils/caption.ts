@@ -29,6 +29,9 @@ function verbFor(name: string): string {
 }
 
 export function mechanicalCaption(event: EventSummary): string {
+  if (event.kind === 'round_trip' && event.subkind === 'compaction') {
+    return 'Summarizes the whole conversation: the next round trip restarts from this summary, which is why the context drops.'
+  }
   const names = event.tool_names
   if (names.length === 0) {
     return 'No tool this time — writes the answer directly.'

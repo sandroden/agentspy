@@ -130,6 +130,8 @@ async def _handle_round_trip(app: Starlette, record: dict) -> None:
         store.insert_event,
         session_id=session_id,
         kind="round_trip",
+        # None for an ordinary round trip, 'compaction' for the summary call
+        subkind=info.get("subkind"),
         turn_index=info["turn_index"],
         agent_id=info.get("agent_id"),
         ts_start=ts_start,

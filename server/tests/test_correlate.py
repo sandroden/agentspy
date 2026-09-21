@@ -526,3 +526,133 @@ def test_prompt_binding_survives_trailing_system_message():
     info = correlator.correlate_round_trip(record)
     assert info["session_id"] == "real-7"
     assert info["turn_index"] == 1
+
+
+# -- compaction call ---------------------------------------------------------
+
+COMPACT_PROMPT = (
+    "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n"
+    "Your task is to create a detailed summary of the conversation so far, …"
+)
+
+
+def _compaction_rt(session_key, *, system="sys-without-advisor", last_text=None):
+    """The main history with the summary instruction appended to the last user
+    message — and a `system` of its own, hence a fingerprint of its own."""
+    last = {"type": "text", "text": last_text} if last_text else {
+        "type": "tool_result", "tool_use_id": "toolu_x", "content": "ok"
+    }
+    return {
+        "request": {
+            "headers": {"x-claude-code-session-id": session_key},
+            "body": {
+                "system": system,
+                "messages": [
+                    {"role": "user", "content": "first prompt"},
+                    {"role": "assistant", "content": "…"},
+                    {"role": "user", "content": [last, {"type": "text", "text": COMPACT_PROMPT}]},
+                ],
+            },
+        },
+        "response": {"message": {"content": [{"type": "text", "text": "<summary>…"}]}},
+    }
+
+
+def test_compaction_call_lands_on_the_session_it_compacts():
+    """Its `system` differs from the main conversation's, so by fingerprint it
+    would open a synthetic service session: the header names the real one."""
+    correlator = Correlator()
+    correlator.correlate_hook(
+        {"session_id": "real-1", "hook_event_name": "UserPromptSubmit", "prompt": "first prompt"}
+    )
+    main = correlator.correlate_round_trip(_rt("real-1", "sys", "first prompt"))
+    assert main["session_id"] == "real-1"
+
+    correlator.correlate_hook(
+        {"session_id": "real-1", "hook_event_name": "UserPromptSubmit", "prompt": "go on"}
+    )
+    correlator.correlate_hook({"session_id": "real-1", "hook_event_name": "PreCompact"})
+    info = correlator.correlate_round_trip(_compaction_rt("real-1"))
+
+    assert info["session_id"] == "real-1"
+    assert info["subkind"] == "compaction"
+    assert info["turn_index"] == 2  # the turn of the prompt that triggered it
+    assert info["is_new_session"] is False and info["merged_from"] == []
+    assert not any(sid.startswith("syn-") for sid in correlator.session_state)
+
+
+def test_failed_compaction_and_its_retry_share_the_session():
+    """A rejected compaction (HTTP 400) is sent again, byte for byte: both
+    attempts belong to the main line."""
+    correlator = Correlator()
+    correlator.correlate_hook({"session_id": "real-1", "hook_event_name": "PreCompact"})
+
+    first = correlator.correlate_round_trip({**_compaction_rt("real-1"), "status": 400})
+    retry = correlator.correlate_round_trip(_compaction_rt("real-1"))
+    assert first["session_id"] == retry["session_id"] == "real-1"
+    assert first["subkind"] == retry["subkind"] == "compaction"
+
+
+def test_compaction_leaves_the_pending_prompt_to_the_next_round_trip():
+    """A /compact keeps the user's last prompt in the message the instruction is
+    appended to. The pending prompt must survive it: the first post-compaction
+    round trip is a new conversation by fingerprint and binds through it."""
+    correlator = Correlator()
+    correlator.correlate_hook(
+        {"session_id": "real-1", "hook_event_name": "UserPromptSubmit", "prompt": "go on"}
+    )
+    correlator.correlate_round_trip(_compaction_rt("real-1", last_text="go on"))
+
+    after = correlator.correlate_round_trip(_rt("real-1", "sys", "go on"))
+    assert after["session_id"] == "real-1"
+    assert after["subkind"] is None
+
+
+def test_same_header_without_the_instruction_stays_synthetic():
+    """The header alone is not enough: sub-agent and service traffic carry the
+    parent's id too, and must keep waiting for their own binding."""
+    correlator = Correlator()
+    correlator.correlate_hook({"session_id": "real-1", "hook_event_name": "SessionStart"})
+
+    info = correlator.correlate_round_trip(_rt("real-1", "sys-sub", "delegated task"))
+    assert info["session_id"].startswith("syn-")
+    assert info["parent_session_id"] == "real-1"
+    assert info["subkind"] is None
+
+
+def test_compaction_without_a_hooked_parent_degrades_to_synthetic():
+    """No hooks (or a parent never seen): behaviour unchanged, a synthetic
+    session — but still flagged, and never counted as a user turn."""
+    correlator = Correlator()
+    info = correlator.correlate_round_trip(_compaction_rt("never-seen"))
+    assert info["session_id"].startswith("syn-")
+    assert info["parent_session_id"] is None
+    assert info["subkind"] == "compaction"
+    assert info["is_new_turn"] is False and info["turn_index"] == 0
+
+
+def test_compaction_fingerprint_survives_a_restart(tmp_path):
+    """Live, the fingerprint of the compaction call is registered for the real
+    session; rehydration rebuilds the same map from the stored summaries, so a
+    retry arriving after a restart lands in the same place."""
+    from agentspy_server.store import Store
+
+    store = Store(tmp_path / "t.db")
+    store.upsert_session("real-1", started_at=1.0)
+    store.insert_event(
+        session_id="real-1", kind="hook", subkind="PreCompact", turn_index=3, ts_start=1.0,
+        payload={"session_id": "real-1", "hook_event_name": "PreCompact"},
+    )
+    store.insert_event(
+        session_id="real-1", kind="round_trip", subkind="compaction", turn_index=3,
+        ts_start=2.0, ts_end=3.0, status=400, payload=_compaction_rt("real-1"),
+    )
+
+    correlator = Correlator()
+    snap = store.rehydration_snapshot(0)
+    correlator.rehydrate(snap["sessions"], snap["events"])
+    info = correlator.correlate_round_trip(_compaction_rt("real-1"))
+    assert info["session_id"] == "real-1"
+    assert info["turn_index"] == 3
+    assert info["subkind"] == "compaction"
+    store.close()

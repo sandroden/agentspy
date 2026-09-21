@@ -14,8 +14,10 @@
  * context height, and the line breaks around it (see utils/roundTrips).
  *
  * A compaction of the featured session (PreCompact hook) is a labelled violet
- * dashed vertical on the falling segment it explains: halfway between the last
- * round trip before it and the first one after (see utils/compaction).
+ * dashed vertical on the falling segment it explains: halfway between the
+ * compaction call and the round trip the context lands on (see
+ * utils/compaction). The compaction call itself is a point of the line — the
+ * context it sends is real — drawn hollow and violet to tell it apart.
  */
 import { computed, ref } from 'vue'
 import type { Session, StatsItem } from '../../types'
@@ -23,7 +25,12 @@ import { useElementWidth } from '../../composables/useElementSize'
 import { formatTokens } from '../../utils/format'
 import { contextSizeFor } from '../../utils/contextGauge'
 import { anchorIndex, isFailedRoundTrip, okRuns } from '../../utils/roundTrips'
-import { firstRoundTripAfter, type Compaction } from '../../utils/compaction'
+import {
+  isCompactionCall,
+  landingRoundTrip,
+  lastCompactionCallAfter,
+  type Compaction,
+} from '../../utils/compaction'
 
 interface Series {
   session: Session
@@ -116,6 +123,8 @@ interface Point {
   /** HTTP status; `failed` = no usage, drawn as an error mark (y = last known context). */
   status: number | null
   failed: boolean
+  /** the call that summarizes the conversation: hollow violet point. */
+  compaction: boolean
 }
 
 interface SeriesView {
@@ -159,6 +168,7 @@ const seriesViews = computed<SeriesView[]>(() => {
         idx,
         status: item.status,
         failed,
+        compaction: isCompactionCall(item),
       }
     })
     return {
@@ -201,20 +211,39 @@ const promptMarkers = computed<number[]>(() => {
   return xs
 })
 
-/** Compaction markers. Not on the round trip itself but halfway down the
- * falling segment: an auto-compact fires right after a prompt, so on the round
- * trip it would hide behind that prompt's green marker. */
+/** Compaction markers. Not on a round trip but halfway down the falling
+ * segment, right after the compaction call: an auto-compact fires right after a
+ * prompt, so the call is that turn's first round trip and already carries the
+ * prompt's green marker. */
 const compactMarkers = computed(() => {
   const featured = props.series.find((s) => s.featured)
   if (!featured) return []
   return (props.compactions ?? []).flatMap((c) => {
-    const idx = firstRoundTripAfter(featured.stats, c.ts)
-    if (idx == null) return []
-    const x = idx === 0 ? xFor(0) : (xFor(idx - 1) + xFor(idx)) / 2
+    const idx = landingRoundTrip(featured.stats, c.ts)
+    let x: number
+    if (idx != null) {
+      x = idx === 0 ? xFor(0) : (xFor(idx - 1) + xFor(idx)) / 2
+    } else {
+      // nothing landed (the session ended on its /compact, or the next prompt
+      // has not come yet): right after the compaction call, if there is one
+      const call = lastCompactionCallAfter(featured.stats, c.ts)
+      if (call == null) return []
+      x = call < maxIndex.value ? (xFor(call) + xFor(call + 1)) / 2 : xFor(call) + 8
+    }
     // label on the right, where the context has just fallen and the top of the
-    // plot is free; on the left only when it would run off the chart
+    // plot is free; on the left only when it would run off the chart — and
+    // then at the bottom: left of a compaction the line is at its highest
     const flip = x + 5 + c.label.length * 6.5 > width.value - margin.right
-    return [{ key: c.ts, x, label: c.label, labelX: x + (flip ? -5 : 5), anchor: flip ? 'end' : 'start' }]
+    return [
+      {
+        key: c.ts,
+        x,
+        label: c.label,
+        labelX: x + (flip ? -5 : 5),
+        labelY: flip ? height - margin.bottom - 6 : margin.top + 10,
+        anchor: flip ? 'end' : 'start',
+      },
+    ]
   })
 })
 
@@ -238,7 +267,8 @@ const tooltip = ref<{
   tokens: number
   /** HTTP status of a failed round trip, null for a normal point. */
   failedStatus: number | null
-}>({ show: false, x: 0, y: 0, title: '', turn: null, tokens: 0, failedStatus: null })
+  compaction: boolean
+}>({ show: false, x: 0, y: 0, title: '', turn: null, tokens: 0, failedStatus: null, compaction: false })
 
 function onHover(view: SeriesView, p: Point) {
   tooltip.value = {
@@ -249,6 +279,7 @@ function onHover(view: SeriesView, p: Point) {
     turn: p.turn,
     tokens: p.tokens,
     failedStatus: p.failed ? p.status : null,
+    compaction: p.compaction,
   }
 }
 
@@ -312,7 +343,7 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
         <g v-for="m in compactMarkers" :key="'cm' + m.key" class="compact-marker">
           <title>Context compacted ({{ m.label }}): the conversation was replaced by its summary</title>
           <line :x1="m.x" :y1="margin.top" :x2="m.x" :y2="height - margin.bottom" />
-          <text :x="m.labelX" :y="margin.top + 10" :text-anchor="m.anchor">{{ m.label }}</text>
+          <text :x="m.labelX" :y="m.labelY" :text-anchor="m.anchor">{{ m.label }}</text>
         </g>
 
         <!-- one line per session, featured drawn last (on top); a polyline per
@@ -346,6 +377,18 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
               <circle r="6" class="error-hit" />
               <path :d="v.featured ? 'M-3,-3 L3,3 M-3,3 L3,-3' : 'M-2.2,-2.2 L2.2,2.2 M-2.2,2.2 L2.2,-2.2'" />
             </g>
+            <!-- compaction call: on the line (its context is real), hollow violet -->
+            <circle
+              v-else-if="p.compaction"
+              :cx="p.x"
+              :cy="p.y"
+              :r="v.featured ? 4.2 : 3"
+              :opacity="v.opacity"
+              class="point compaction-point"
+              @mouseenter="onHover(v, p)"
+              @mouseleave="onLeave"
+              @click="emit('jump', v.id, p.eventId)"
+            />
             <circle
               v-else
               :cx="p.x"
@@ -376,6 +419,9 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
       >
         <strong>{{ tooltip.title }}</strong>
         <span>turn {{ tooltip.turn ?? '—' }}</span>
+        <span v-if="tooltip.compaction" class="tooltip-compaction">
+          compaction call · summarizes the conversation
+        </span>
         <template v-if="tooltip.failedStatus != null">
           <span class="tooltip-error">HTTP {{ tooltip.failedStatus }} · call failed, no usage</span>
           <span>last known context {{ formatTokens(tooltip.tokens) }}</span>
@@ -494,6 +540,18 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
   stroke-width: 1.5;
 }
 
+/* compaction call: same violet as its marker, hollow so the line shows through */
+.compaction-point {
+  fill: var(--bg);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.compaction-point:hover {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
 /* failed round trip: amber, not the red of the context-window limit */
 .error-mark path {
   stroke: var(--c-tool);
@@ -534,5 +592,9 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
 
 .tooltip-error {
   color: var(--c-tool);
+}
+
+.tooltip-compaction {
+  color: var(--accent);
 }
 </style>

@@ -18,7 +18,7 @@ Served by the [collector server](/components/collector-server.md) on
 | `GET /api/sessions/{id}/events` | Lightweight event summaries (without payload), ordered by `ts_start`. Served from the persisted [event summaries](/interfaces/sqlite-schema.md): the payloads are not read. |
 | `GET /api/events/{id}` | Full event row with the complete payload (lazy-loaded on click). 404 if absent. |
 | `GET /api/events/{id}/artifact?key=<kind>\|<path>` | Content of a single context artifact of that round trip (`{kind, label, path, media_type, format, content, images, chars}`), read on demand. 400 without `key`, 404 if the artifact is not in that body. |
-| `GET /api/sessions/{id}/stats` | Per-round-trip series (real tokens + HTTP `status` + char estimates of system/tools/messages + `artifacts` inventory) for the context-fill. A failed call (`status` >= 400) has null tokens: the charts draw it as an error mark, not as 0 tokens. Same source as `/events`: persisted summaries, no payload. The response shapes did not change with the summaries. |
+| `GET /api/sessions/{id}/stats` | Per-round-trip series (real tokens + HTTP `status` + `subkind` — null, or `compaction` for the call that summarizes the conversation, a point the charts draw differently — + char estimates of system/tools/messages + `artifacts` inventory) for the context-fill. A failed call (`status` >= 400) has null tokens: the charts draw it as an error mark, not as 0 tokens. Same source as `/events`: persisted summaries, no payload. The response shapes did not change with the summaries. |
 
 # Event summary
 

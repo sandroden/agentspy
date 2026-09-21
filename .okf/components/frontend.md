@@ -108,18 +108,39 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   a raw API read, so independent of the timeline's `showHooks` toggle)
   becomes a violet (`--accent`) dashed vertical in `ContextChart`, labelled
   "auto-compact" or "/compact". It sits halfway down the falling segment —
-  between the last round trip before the hook and the first one after
-  (`firstRoundTripAfter`, by `ts_start`) — and not on the round trip itself:
-  an auto-compact fires right after a `UserPromptSubmit`, so there it would
-  hide behind that prompt's green marker. The `trigger` (auto/manual) is
+  between the compaction call and the round trip the context lands on
+  (`landingRoundTrip`: the first *successful, non-compaction* round trip
+  after the hook, by `ts_start`) — and not on a round trip: an auto-compact
+  fires right after a `UserPromptSubmit`, so the compaction call is that
+  turn's first round trip and already carries the prompt's green marker.
+  The rule needs no `SessionStart source=compact` lookup and covers the
+  measured shapes: call present, call absent (data recorded before it was
+  recognized — then it is the old "first round trip after the hook"), a
+  rejected call retried (both skipped). A failed round trip is never the
+  landing: it hangs at the previous height, so the segment towards it is
+  flat. When nothing has landed — a session that ended on its `/compact`
+  (measured: one of the three), or a live one waiting for the next prompt —
+  the marker goes right after the compaction call
+  (`lastCompactionCallAfter`), and there is none while the call is not in
+  the series yet. The label sits right of the line, at the top; when it
+  would run off the chart it flips left *and* to the bottom, because left
+  of a compaction the line is at its highest. The `trigger` (auto/manual) is
   not in the event summaries: the view reads it from
   `GET /api/events/{id}` of that one small hook event, cached by id, with
   the plain label "compact" as fallback. Adding it to the summaries was
   rejected: a `SUMMARY_VERSION` bump makes every stored summary stale, and
   they are rebuilt from the payloads (lazily on read, and at the startup
   rehydration) — far from free on a ~1 GB live DB, for one label. The
-  compaction API call itself is attributed to a synthetic child session,
-  so in the featured series the two round trips around it are adjacent.
+  **compaction call** itself is a round trip of the featured series
+  (`subkind === 'compaction'` in the `/stats` items and in the event
+  summaries — see [correlation](/design/correlation.md)): it stays on the
+  line, because the context it sends (the whole conversation once more) is
+  real, but as a hollow violet point with its own tooltip line;
+  `CompositionChart`, which has no per-round-trip marks, says it in the
+  tooltip. In the Timeline its card carries a "🗜️ compaction" badge, the
+  caption explains the drop and the tools column reads "Summary — replaces
+  the conversation" instead of "Final answer": a turn with an auto-compact
+  reads prompt → compaction round trip → ordinary round trips.
   The chart panels render on **dark cards** in both themes (the palette
   tokens are redefined on the container, so the SVG internals — grid,
   ticks, text, legends — adapt). Clicking a point on a chart **takes you
@@ -215,9 +236,11 @@ selection/links.
   `anchorIndex()`: which round trips failed (HTTP >= 400), the runs of
   successful ones a chart line is split into, and the successful neighbour
   an error mark hangs from (unit-tested).
-- `utils/compaction.ts` — `compactLabel()` / `firstRoundTripAfter()`: the
-  label of a compaction marker from the PreCompact `trigger`, and the round
-  trip it lands before (unit-tested).
+- `utils/compaction.ts` — `compactLabel()` / `isCompactionCall()` /
+  `landingRoundTrip()` / `lastCompactionCallAfter()`: the label of a
+  compaction marker from the PreCompact `trigger`, which round trip is the
+  compaction call, the round trip the context lands on, and the call to
+  fall back on when nothing landed (unit-tested).
 - `utils/recentSessions.ts` — `touchRecent()` / `comparableRecent()` /
   `parseCompareCount()`: the most-recently-visited list behind the
   dashboard's "compare" (unit-tested).

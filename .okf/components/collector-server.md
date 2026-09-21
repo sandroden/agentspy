@@ -44,6 +44,13 @@ Only true model calls (`ProviderAdapter.is_model_call`: body with
 `messages` + path ending in `/messages`) are correlated and persisted
 (HEAD, `/v1/models`, `count_tokens` are discarded).
 
+`_handle_round_trip()` stores the `subkind` the Correlator returns: `None`
+for an ordinary round trip, `compaction` for the call that summarizes the
+conversation, which the [correlation](/design/correlation.md) attributes
+to the session it compacts (`AgentRuntime.is_compaction`, False for a
+runtime that does not know the notion). The per-round-trip stats expose
+it, like `status`, from a light column.
+
 Startup rehydration lives in `_rehydrate_correlator()`, a function of its
 own and not inline in `lifespan`: a local of the `lifespan` generator
 (suspended on its `yield` while the server runs) is never released. The

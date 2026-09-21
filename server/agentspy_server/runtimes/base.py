@@ -125,6 +125,18 @@ class AgentRuntime(ABC):
         """
         return None
 
+    def is_compaction(self, body: Any) -> bool:
+        """True if the request is the call with which the runtime summarizes the
+        conversation to compact its context.
+
+        It is a step of the MAIN line (its input is the main history, its output
+        opens the next main-line request), yet it usually carries a different
+        system prompt, so by fingerprint alone it would look like a separate
+        conversation. Concrete (returns False) so a runtime without the notion
+        can ignore the question: its traffic is correlated as before.
+        """
+        return False
+
     def extract_artifact_content(self, body: Any, key: str) -> dict[str, Any] | None:
         """Content of a single artifact of the request, for the "read it" view.
 

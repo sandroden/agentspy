@@ -229,3 +229,64 @@ def test_rehydration_snapshot_is_released_after_startup(tmp_path, monkeypatch):
         gc.collect()
         assert len(refs) == 1
         assert refs[0]() is None
+
+
+def test_compaction_round_trip_is_stored_on_the_session_it_compacts(tmp_path):
+    """End to end through the proxy callback: the compaction call of a hooked
+    session is one of ITS round trips, flagged in `subkind`, and no synthetic
+    service session is created for it."""
+    import asyncio
+
+    from agentspy_server.app import _handle_round_trip
+
+    app = create_app(db_path=str(tmp_path / "api-compact.db"), upstream="http://unused.invalid")
+    instruction = (
+        "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n"
+        "Your task is to create a detailed summary of the conversation so far, …"
+    )
+    record = {
+        "path": "/v1/messages",
+        "status": 200,
+        "timing": {"ts_start": 10.0, "total_s": 5.0},
+        "request": {
+            "headers": {"x-claude-code-session-id": "real-1"},
+            "analysis": {"model": "claude-x"},
+            "body": {
+                "system": "sys-without-advisor",
+                "messages": [
+                    {"role": "user", "content": "first prompt"},
+                    {"role": "assistant", "content": "…"},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"},
+                            {"type": "text", "text": instruction},
+                        ],
+                    },
+                ],
+            },
+        },
+        "response": {"message": {"content": [{"type": "text", "text": "<summary>…"}]}, "usage": {}},
+    }
+
+    with TestClient(app) as client:
+        for ts, hook in ((1.0, "UserPromptSubmit"), (2.0, "PreCompact")):
+            r = client.post(
+                "/ingest/hook",
+                json={
+                    "ts": ts,
+                    "payload": {"session_id": "real-1", "hook_event_name": hook, "prompt": "go"},
+                },
+            )
+            assert r.status_code == 200
+        asyncio.run(_handle_round_trip(app, record))
+
+        assert [s["id"] for s in client.get("/api/sessions").json()] == ["real-1"]
+        events = client.get("/api/sessions/real-1/events").json()
+        assert [(e["kind"], e["subkind"], e["turn_index"]) for e in events] == [
+            ("hook", "UserPromptSubmit", 1),
+            ("hook", "PreCompact", 1),
+            ("round_trip", "compaction", 1),
+        ]
+        stats = client.get("/api/sessions/real-1/stats").json()
+        assert [s["subkind"] for s in stats] == ["compaction"]

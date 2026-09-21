@@ -208,6 +208,39 @@ def test_session_stats_carry_the_http_status(tmp_path):
     store.close()
 
 
+def test_round_trip_subkind_reaches_the_lists_without_the_payload(tmp_path):
+    """`subkind` is unused by ordinary round trips (None); the compaction call
+    carries 'compaction'. It is a light column: the event list and the stats
+    expose it, and no list path opens a payload to do so."""
+    store = Store(tmp_path / "test4c.db")
+    store.upsert_session("s1", started_at=0.0, live=True)
+    payload = {"request": {"body": {"messages": [{"role": "user", "content": "hi"}]}}, "response": {}}
+    store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=1, ts_start=0.0, ts_end=1.0,
+        status=200, input_tokens=10, payload=payload,
+    )
+    compaction_id = store.insert_event(
+        session_id="s1", kind="round_trip", subkind="compaction", turn_index=1,
+        ts_start=2.0, ts_end=3.0, status=200, input_tokens=90, payload=payload,
+    )
+
+    statements: list[str] = []
+    store._conn.set_trace_callback(statements.append)
+    events = store.get_session_events("s1")
+    stats = store.get_session_stats("s1")
+    store._conn.set_trace_callback(None)
+
+    assert [e["subkind"] for e in events] == [None, "compaction"]
+    assert [s["subkind"] for s in stats] == [None, "compaction"]
+    assert store.get_event_summary(compaction_id)["subkind"] == "compaction"
+    assert all("payload" not in sql.lower() for sql in statements)
+    # same shape of summary as any other round trip: no SUMMARY_VERSION bump
+    assert events[0].keys() == events[1].keys()
+    # the session still counts it as one of its round trips
+    assert store.get_sessions("s1")[0]["round_trips"] == 2
+    store.close()
+
+
 def test_delete_sessions_cascade(tmp_path):
     store = Store(tmp_path / "del1.db")
     store.upsert_session("parent", started_at=0.0, live=True)

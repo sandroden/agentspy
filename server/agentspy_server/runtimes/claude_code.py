@@ -28,6 +28,15 @@ _AGENT_SDK_PREFIX = "You are a Claude agent, built on Anthropic's Claude Agent S
 _SUGGESTION_MARKER = "[SUGGESTION MODE"
 _TITLE_MARKER = "<session>"
 
+# The compaction call is the main conversation with a summary instruction
+# appended, as a text block of its own, to the LAST user message. Both phrases
+# must be there: the opening line alone is shared with other "no tools" prompts,
+# the task sentence alone is what a user quoting the prompt would paste.
+# Measured on the live DB (4 round trips, cli 2.1.x): the block opens with
+# `CRITICAL: Respond with TEXT ONLY…` and the task sentence follows at ~380.
+_COMPACTION_OPENING = "Respond with TEXT ONLY"
+_COMPACTION_TASK = "Your task is to create a detailed summary of the conversation so far"
+
 # The marker opens its block; scanning the whole transcript (tens of thousands
 # of characters per request) to find it elsewhere would cost more than it gives.
 _MARKER_WINDOW = 200
@@ -159,6 +168,44 @@ class ClaudeCodeRuntime(AgentRuntime):
         args = _extract_tag(text, "command-args") or ""
         return f"{name} {args}".strip()[:160]
 
+    def is_compaction(self, body: Any) -> bool:
+        """True for the call that summarizes the conversation (auto-compact or
+        /compact).
+
+        STATELESS on purpose, read off the request alone: the hooks around a
+        compaction (PreCompact … SessionStart source=compact) arrive
+        asynchronously, the proxy records a round trip when its response ENDS
+        (~100 s later), and a failed compaction is retried — a state window
+        opened and closed by hooks would be fragile on all three counts.
+
+        Only the LAST user message is read, and only a text block that OPENS
+        with the instruction: after a compaction the summary instruction is
+        gone from the history, but a conversation *about* compaction (or a user
+        pasting the prompt mid-message) carries the same sentences elsewhere.
+        """
+        if not isinstance(body, dict):
+            return False
+        messages = body.get("messages")
+        if not isinstance(messages, list):
+            return False
+        last = self.last_user_message(messages)
+        if last is None:
+            return False
+        content = last.get("content")
+        blocks = content if isinstance(content, list) else [content]
+        for block in blocks:
+            if isinstance(block, dict):
+                text = block.get("text") if block.get("type") == "text" else None
+            else:
+                text = block
+            if (
+                isinstance(text, str)
+                and _COMPACTION_OPENING in text[:_MARKER_WINDOW]
+                and _COMPACTION_TASK in text
+            ):
+                return True
+        return False
+
     def service_label(self, body: Any) -> str | None:
         """Which piece of CLI machinery this request belongs to.
 
@@ -167,7 +214,9 @@ class ClaudeCodeRuntime(AgentRuntime):
         matters — the safety monitor is recognized by its own system prompt,
         while suggestions run on the SAME `You are Claude Code…` prompt as a
         real conversation and are only told apart by the marker in the
-        messages.
+        messages. The compaction comes before those two: it is read off the
+        last user message only, while their markers are searched in the WHOLE
+        history — which a compaction call carries in full.
         """
         if not isinstance(body, dict):
             return None
@@ -191,6 +240,14 @@ class ClaudeCodeRuntime(AgentRuntime):
         # (the message body is literally "quota").
         if body.get("max_tokens") == 1:
             return "quota"
+
+        # A safety net: a compaction under a hooked parent is attributed to
+        # that parent (see Correlator.correlate_round_trip) and never gets a
+        # title. What reaches this line is the label backfill, on calls
+        # recorded before that rule, and live the retry of a call recorded
+        # while its parent was not yet known via hooks.
+        if self.is_compaction(body):
+            return "compaction"
 
         if _has_marker(body, _SUGGESTION_MARKER):
             return "suggestions"

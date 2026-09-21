@@ -964,6 +964,9 @@ class Store:
             stats.append(
                 {
                     "event_id": row["id"],
+                    # None, or 'compaction' for the call that summarizes the
+                    # conversation: a point of the series, but not an ordinary one
+                    "subkind": row["subkind"],
                     "turn_index": row["turn_index"],
                     "ts_start": row["ts_start"],
                     "ttfb_s": row["ttfb_s"],

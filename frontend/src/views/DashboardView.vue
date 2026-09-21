@@ -289,7 +289,8 @@ function scrollToSubagents() {
             <p class="panel-sub">
               A violet dashed line marks a compaction (“auto-compact” when Claude Code decided
               on its own, “/compact” when you asked for it): the conversation was replaced by its summary, which
-              is why the context falls there.
+              is why the context falls there. The hollow violet point before it is the compaction call itself —
+              the whole conversation sent once more, to be summarized.
             </p>
           </div>
           <ContextChart

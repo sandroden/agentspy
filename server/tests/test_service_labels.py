@@ -37,6 +37,33 @@ def user(text):
     return [{"role": "user", "content": [{"type": "text", "text": text}]}]
 
 
+# The summary instruction as measured (cli 2.1.x): its own text block, opening
+# with the "no tools" line, the task sentence ~380 characters in.
+COMPACT_PROMPT = (
+    "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n"
+    + "- Do NOT use Read, Bash, Grep, Glob, Edit, Write, or ANY other tool.\n" * 5
+    + "\nYour task is to create a detailed summary of the conversation so far, paying close"
+    " attention to the user's explicit requests and your previous actions.\n…"
+)
+
+
+def compaction_messages(last_block, *, trailing_system=True):
+    """History + the instruction appended to the LAST user message, after
+    ``last_block`` (a tool_result for an auto-compact, the user's own text for a
+    /compact); Claude Code then appends a role:"system" message."""
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "first prompt"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+        {"role": "user", "content": [last_block, {"type": "text", "text": COMPACT_PROMPT}]},
+    ]
+    if trailing_system:
+        messages.append({"role": "system", "content": "deferred tools reminder"})
+    return messages
+
+
+TOOL_RESULT = {"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}
+
+
 @pytest.mark.parametrize(
     "case, request_body, expected",
     [
@@ -77,6 +104,19 @@ def user(text):
             body(CLAUDE_CODE, messages=user("x" * 400 + "[SUGGESTION MODE")),
             None,
         ),
+        (
+            "compaction left in a synthetic session: named, not generic",
+            body(CLAUDE_CODE, messages=compaction_messages(TOOL_RESULT)),
+            "compaction",
+        ),
+        (
+            "compaction of a history that holds a title marker: the last message wins",
+            body(
+                CLAUDE_CODE,
+                messages=user("<session>\nping\n</session>") + compaction_messages(TOOL_RESULT),
+            ),
+            "compaction",
+        ),
         ("system as a plain string", body(None, messages=[]) | {"system": SECURITY}, "security monitor"),
         ("malformed body", None, None),
         ("empty body", {}, None),
@@ -84,6 +124,54 @@ def user(text):
 )
 def test_service_label(case, request_body, expected):
     assert ClaudeCodeRuntime().service_label(request_body) == expected, case
+
+
+@pytest.mark.parametrize(
+    "case, messages, expected",
+    [
+        ("auto-compact: appended after a tool_result", compaction_messages(TOOL_RESULT), True),
+        (
+            "/compact: appended after the user's own text",
+            compaction_messages({"type": "text", "text": "one more question"}, trailing_system=False),
+            True,
+        ),
+        ("ordinary conversation", user("ping"), False),
+        (
+            "the instruction quoted in an OLDER message (a conversation about compaction)",
+            compaction_messages(TOOL_RESULT, trailing_system=False)
+            + [{"role": "assistant", "content": "…"}]
+            + user("and now?"),
+            False,
+        ),
+        (
+            "the user pasting the prompt inside a longer message: it does not OPEN the block",
+            user("x" * 400 + COMPACT_PROMPT),
+            False,
+        ),
+        (
+            "the opening line alone (other 'no tools' prompts share it)",
+            user("CRITICAL: Respond with TEXT ONLY. Do NOT call any tools."),
+            False,
+        ),
+        ("no messages", [], False),
+    ],
+)
+def test_is_compaction(case, messages, expected):
+    assert ClaudeCodeRuntime().is_compaction(body(CLAUDE_CODE, messages=messages)) is expected, case
+
+
+def test_is_compaction_survives_a_malformed_body():
+    runtime = ClaudeCodeRuntime()
+    assert runtime.is_compaction(None) is False
+    assert runtime.is_compaction({"messages": "nope"}) is False
+    assert runtime.is_compaction({"messages": [{"role": "user", "content": None}]}) is False
+
+
+def test_other_runtimes_have_no_compaction_call():
+    """The base contract answers False: their traffic is correlated as before."""
+    from agentspy_server.runtimes.opencode import OpencodeRuntime
+
+    assert OpencodeRuntime().is_compaction(body(CLAUDE_CODE, messages=compaction_messages(TOOL_RESULT))) is False
 
 
 def test_other_runtimes_may_ignore_the_question():

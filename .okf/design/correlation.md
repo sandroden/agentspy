@@ -39,6 +39,43 @@ rules, in order of strength:
    `sub-<agent_id>` (with `parent_session_id`), while
    `SubagentStart`/`SubagentStop` stay as markers on the parent's
    timeline.
+6. **Compaction call** — when Claude Code compacts a conversation
+   (auto-compact or `/compact`) it makes ONE call: the same `messages`
+   history as the main line, with a summary instruction appended as a
+   text block to the last user message, and with the `advisor` tool and
+   its section stripped from `system`. `system` changes, so the
+   fingerprint changes: left to rule 3 the call opened a synthetic
+   `service` child session, and where it landed was incidental (measured,
+   4 round trips in 3 sessions: two in a `syn-` child, two on the real
+   session only because a `/compact` leaves the user's last prompt in that
+   message and the prompt binding fired). Conceptually it is a step of the
+   main line — its input is the main history, its output becomes
+   `messages[1]` of the next main-line request — so
+   `correlate_round_trip` asks the runtime (`AgentRuntime.is_compaction`,
+   see [service traffic](/design/service-traffic.md)) and, if the header
+   names a session already known via hooks (the same `has_hooks` guard as
+   the `syn-` nesting), attributes the round trip to that session, in its
+   current turn (the compaction follows the `UserPromptSubmit`, so that is
+   its turn). The event is flagged `subkind='compaction'`
+   ([schema](/interfaces/sqlite-schema.md)) wherever it lands.
+
+   Three choices worth keeping:
+   - **Stateless recognition**, from the request alone. A
+     `PreCompact` → `SessionStart source=compact` window would be fragile:
+     hooks arrive asynchronously, the proxy records a round trip when its
+     response *ends* (~100 s later), and a rejected compaction is retried
+     (measured: HTTP 400, then 200).
+   - **The fingerprint is registered for the real session.** `rehydrate`
+     maps every stored round trip's fingerprint to its session anyway, so
+     not doing it live would make correlation differ across a restart.
+     Measured, that fingerprint is shared by the retries only; after the
+     compaction `messages[0]` is the summary, so the main line moves on
+     to a new fingerprint and cannot be captured by it.
+   - **The pending prompt is not consumed.** The first post-compaction
+     round trip is a new conversation by fingerprint and finds its
+     session through the prompt binding (rule 2): the compaction call,
+     whose last message may hold that same prompt, must leave it there.
+     Nor does a compaction ever open a heuristic turn.
 
 # Degradation without hooks
 
@@ -74,5 +111,14 @@ best-effort: on failure it logs and starts empty.
   stay indistinguishable: the proxy has no information to separate them.
 - Out-of-order requests (retry / Claude Code parallelism): ordered by ts
   and out-of-order is tolerated.
-- `PreCompact`/compaction: tracked as an event, but re-stitching the
-  compacted conversation to the same session is not handled yet.
+- Compaction: the call itself is attributed to the main line (rule 6),
+  but re-stitching the *post*-compaction conversation (a new fingerprint)
+  still relies on the prompt binding or on the first tool call.
+- A **sub-agent compacting its own context** carries the parent's id in
+  the session header, like all sub-agent traffic: rule 6 attributes that
+  call to the parent's main line. Not solved — telling the two apart
+  would need the history compared with the parent's.
+- Without a hooked parent, or if the CLI rewords the summary instruction,
+  the compaction call falls back to the previous behaviour: a synthetic
+  session — top-level and untitled without a hooked parent (still flagged
+  `subkind='compaction'`), the generic `service` child when reworded.
