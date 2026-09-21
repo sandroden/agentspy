@@ -191,7 +191,10 @@ selection/links.
 - `composables/useSessionStats.ts` — per-round-trip stats of the open
   session kept fresh (`spy.stats` only loads at openSession; the composable
   reloads `statsBySession` as round trips arrive), used by
-  `SessionSummaryBar` and `TimeControls`.
+  `SessionSummaryBar` and `TimeControls`. `loadStatsFor` shares
+  one in-flight `/stats` request per session: opening a timeline used to
+  fire one from `loadSession` plus one per composable instance, and again
+  at every round trip of a live session.
 - `utils/model.ts` — model family/color/abbreviation (including the
   non-Claude families seen via gateway, e.g. `z-ai/glm-5.2` → glm, blue;
   `kimi-k3` / `moonshotai/kimi-k3` → kimi, pink).

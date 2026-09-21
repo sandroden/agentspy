@@ -89,6 +89,8 @@ export const useSpyStore = defineStore('spy', () => {
   /** whether the first WS 'hello' has been seen: the initial hello is redundant
    * with the route's own openSession, only reconnection hellos need a reload. */
   let helloSeen = false
+  /** /stats requests in flight, by session id (see loadStatsFor). */
+  const statsInFlight = new Map<string, Promise<StatsItem[]>>()
 
   // -- getters ------------------------------------------------------------
   const sessionTree = computed<SessionNode[]>(() => {
@@ -274,7 +276,7 @@ export const useSpyStore = defineStore('spy', () => {
       events.value = []
       stats.value = []
     }
-    const [evts, st] = await Promise.all([fetchSessionEvents(id), fetchSessionStats(id)])
+    const [evts, st] = await Promise.all([fetchSessionEvents(id), loadStatsFor(id, true)])
     // A newer openSession superseded this one (fast A→B switch): drop the result.
     if (seq !== openSeq) return
     const timeline = evts.filter(isTimelineEvent)
@@ -482,9 +484,20 @@ export const useSpyStore = defineStore('spy', () => {
    */
   async function loadStatsFor(id: string, force = false): Promise<StatsItem[]> {
     if (!force && statsBySession.value[id]) return statsBySession.value[id]
-    const st = await fetchSessionStats(id)
-    statsBySession.value = { ...statsBySession.value, [id]: st }
-    return st
+    // Callers that ask for the same session while a request is in flight share
+    // it: opening a timeline used to fire one /stats from loadSession plus one
+    // per useSessionStats instance, and each makes the server re-read the whole
+    // session.
+    const pending = statsInFlight.get(id)
+    if (pending) return pending
+    const request = fetchSessionStats(id)
+      .then((st) => {
+        statsBySession.value = { ...statsBySession.value, [id]: st }
+        return st
+      })
+      .finally(() => statsInFlight.delete(id))
+    statsInFlight.set(id, request)
+    return request
   }
 
   function openContextInventory() {

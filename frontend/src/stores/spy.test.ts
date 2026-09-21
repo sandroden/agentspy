@@ -33,6 +33,19 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals())
 
+describe('stats loading', () => {
+  it('shares one /stats request among concurrent callers for the same session', async () => {
+    const spy = useSpyStore()
+    const opened = spy.openSession('A')
+    const again = Promise.all([spy.loadStatsFor('A', true), spy.loadStatsFor('A', true)])
+    await Promise.all([opened, again])
+    expect(fetchSessionStats).toHaveBeenCalledTimes(1)
+
+    await spy.loadStatsFor('A', true)
+    expect(fetchSessionStats).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('session selection', () => {
   it('explicitly opening a timeline selects it, even if it was already loaded', async () => {
     const spy = useSpyStore()
