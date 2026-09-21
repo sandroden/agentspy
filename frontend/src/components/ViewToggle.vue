@@ -1,27 +1,10 @@
 <script setup lang="ts">
 // Segmented Timeline/Dashboard switch, shown at the top of the center pane
 // (replaces the single link that used to live in the sessions sidebar).
-import { computed } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { useSpyStore } from '../stores/spy'
+// The switching rule itself is shared with the `d` shortcut (useViewSwitch).
+import { useViewSwitch } from '../composables/useViewSwitch'
 
-const spy = useSpyStore()
-const route = useRoute()
-const router = useRouter()
-
-const onDashboard = computed(() => route.path === '/')
-
-/** Timeline destination: the selected session (the one on the charts), so a
- * selection made on the dashboard survives the switch. */
-const backSessionId = computed(() => spy.featuredSessionId ?? spy.currentSessionId)
-
-function goTimeline() {
-  if (backSessionId.value) router.push(`/session/${backSessionId.value}`)
-}
-
-function goDashboard() {
-  router.push('/')
-}
+const { onDashboard, timelineTarget, goTimeline, goDashboard } = useViewSwitch()
 </script>
 
 <template>
@@ -30,8 +13,8 @@ function goDashboard() {
       type="button"
       class="opt"
       :class="{ active: !onDashboard }"
-      :disabled="onDashboard && !backSessionId"
-      title="Timeline: follow round trips as they happen"
+      :disabled="onDashboard && !timelineTarget"
+      title="Timeline: follow round trips as they happen (shortcut: d)"
       @click="goTimeline"
     >
       🕐 Timeline
@@ -40,7 +23,7 @@ function goDashboard() {
       type="button"
       class="opt"
       :class="{ active: onDashboard }"
-      title="Dashboard: charts and totals"
+      title="Dashboard: charts and totals (shortcut: d)"
       @click="goDashboard"
     >
       📊 Dashboard

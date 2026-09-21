@@ -4,7 +4,7 @@ title: Frontend (Vue 3)
 description: Interactive UI for live and replay — dashboard, vertical timeline by turn, context-fill and a tabbed detail panel.
 resource: frontend/src
 tags: [frontend, vue, vite, pinia, typescript]
-generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-22T00:00:00Z }
 ---
 
 Stack: **Vue 3 + Vite + TypeScript + Pinia + vue-router**, no chart
@@ -195,6 +195,20 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   lives in the Timeline). The session list and the quick start are not in
   the dashboard: sessions live in the left sidebar, the quick start
   behind the "?" button at the bottom left.
+- **View switching** (`composables/useViewSwitch.ts`): the rule "which
+  session does Timeline go back to" lives there, consumed by the
+  `ViewToggle` buttons AND by the **`d` shortcut**
+  (`composables/useViewShortcuts.ts`, registered once in `App.vue` outside
+  the `router-view`, so it answers on both routes). The toggle sits in the
+  section header, which scrolls away: from the middle of a long timeline
+  reaching it meant scrolling all the way up and losing the spot, so `d`
+  flips the view from wherever you are — no new UI, the key is in the
+  buttons' `title` and in the timeline `Glossary`. The shortcut bails on
+  ctrl/meta/alt (browser shortcuts), on an INPUT/TEXTAREA/SELECT or
+  contenteditable target (same guard as `TimeControls`, extended), and
+  while any modal is open — detected by the backdrops
+  (`.ctx-modal-backdrop, .art-backdrop, .reminder-overlay, .help-overlay`),
+  each mounted under a `v-if`.
 - **SessionView**: `SessionHeader` (with the parent/subagent links as
   slots), vertical `TimelineView` grouped by turn (`TurnGroup`,
   `EventCard`, `HookMarker`, `McpCard`, `SubagentBlock`, `UsageBar`),

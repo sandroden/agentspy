@@ -6,11 +6,15 @@ import SessionsSidebar from './components/SessionsSidebar.vue'
 import DetailPanel from './components/DetailPanel.vue'
 import { useSpyStore } from './stores/spy'
 import { useTheme } from './composables/useTheme'
+import { useViewShortcuts } from './composables/useViewShortcuts'
 
 const spy = useSpyStore()
 const route = useRoute()
 const { selectedEventId, wsConnected } = storeToRefs(spy)
 useTheme().init()
+// `d` flips Timeline ↔ Dashboard; registered here (outside the router-view) so
+// it answers on both routes.
+useViewShortcuts()
 
 // The right detail panel belongs to the Timeline (SessionView). On the
 // dashboard the round-trip detail is intentionally absent (see the "Readability

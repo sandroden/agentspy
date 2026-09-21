@@ -22,7 +22,7 @@ const TERMS = [
   {
     icon: '👆',
     term: 'Navigate',
-    def: 'scroll through the chain of events and click a round trip to read its details on the right.',
+    def: 'click a round trip to read its details on the right; space pauses, ← → step, d flips to the dashboard and back.',
   },
 ]
 </script>
