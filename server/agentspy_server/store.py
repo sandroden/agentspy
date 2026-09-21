@@ -278,6 +278,26 @@ def _summary_row(
         return -SUMMARY_VERSION, None
 
 
+def count_stale_summaries(db_path: str | Path) -> int:
+    """How many events of a DB still lack a current summary. Read-only and
+    without the ``Store`` start-up migrations: it is what ``just up`` asks after
+    an upgrade, next to a running server. A DB from before the summaries has no
+    ``event_summaries`` table at all: every event counts."""
+    conn = sqlite3.connect(f"file:{Path(db_path).resolve()}?mode=ro", uri=True)
+    try:
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM events e LEFT JOIN event_summaries s ON s.event_id = e.id"
+                f" WHERE {_STALE}",
+                _STALE_PARAMS,
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = conn.execute("SELECT COUNT(*) FROM events").fetchone()
+        return row[0]
+    finally:
+        conn.close()
+
+
 class Store:
     def __init__(self, db_path: str | Path | None = None, runtime: AgentRuntime | None = None):
         self.runtime = runtime or get_runtime()

@@ -141,6 +141,18 @@ The `justfile` in the repo root drives the collector ([just](https://just.system
 | `just seed` | populate the demo DB and print how to run it |
 | `just test` | run the collector tests |
 
+### Upgrading from a version without event summaries
+
+The timeline and the charts read a small per-event summary instead of the full
+payloads. Events recorded by an older version do not have one: `just up` tells
+you (with the count and the command) when that is the case. They are summarized
+on the fly the first time their session is opened — slow on large sessions — or
+all at once, in a few seconds and with the collector running:
+
+```bash
+cd server && uv run agentspy-backfill --db ./agentspy.db
+```
+
 Variables are overridable: `just port=8082 db=./server/agentspy.db up`. There
 is no `just install` — the initial setup is `install.sh` / `install.ps1`.
 

@@ -74,6 +74,10 @@ once, when the event is summarized, and afterwards only on a click
   in front of every list read (`_ensure_summaries`, one light query when
   nothing is stale) and for the whole DB with the `agentspy-backfill
   [--db PATH]` command, re-runnable and safe while the server is up.
+- `count_stale_summaries(db_path)`: read-only count without the `Store`
+  start-up migrations (a DB with no `event_summaries` table counts every
+  event) — behind `agentspy-backfill --check`, the upgrade notice of
+  `just up`.
 - List reads use an explicit column list (`_LIGHT_SELECT`), never
   `payload` and never `SELECT *`; a test with `set_trace_callback` fails
   if a list path or the rehydration names `payload` or uses `*`.

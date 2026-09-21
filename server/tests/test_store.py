@@ -655,3 +655,32 @@ def test_delete_sessions_removes_the_summaries(tmp_path):
     store.delete_sessions(["s1"])
     assert _summaries(store) == {}
     store.close()
+
+
+def test_count_stale_summaries_and_the_check_command(tmp_path, capsys):
+    import sqlite3
+
+    from agentspy_server.backfill import main
+    from agentspy_server.store import count_stale_summaries
+
+    db = tmp_path / "sum6.db"
+    _summarized_store(db).close()
+    assert count_stale_summaries(db) == 0
+    assert main(["--db", str(db), "--check"]) == 0
+    assert capsys.readouterr().out == ""  # nothing to do: silent
+
+    # a DB recorded by a version without summaries: not even the table
+    conn = sqlite3.connect(db)
+    conn.execute("DROP TABLE event_summaries")
+    conn.commit()
+    conn.close()
+    assert count_stale_summaries(db) == 4
+    assert main(["--db", str(db), "--check"]) == 0
+    out = capsys.readouterr().out
+    assert "4 events" in out
+    assert f"uv run agentspy-backfill --db {db}" in out
+    # --check does not write
+    assert count_stale_summaries(db) == 4
+
+    assert main(["--db", str(db), "-q"]) == 0
+    assert count_stale_summaries(db) == 0

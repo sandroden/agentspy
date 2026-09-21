@@ -36,7 +36,7 @@ the Correlator's rehydration window at startup, see
 | `correlate.py` | Assigns round trips to sessions/turns/subagents — the most delicate part; the Claude Code vocabulary comes from the runtime. See [correlation](/design/correlation.md). |
 | `ingest.py` | `POST /ingest/hook` and `POST /ingest/mcp`. See [ingest API](/interfaces/ingest-api.md). |
 | `store.py` | SQLite WAL, single locked connection, calls dispatched to threads; snippet/hint via runtime. See [schema](/interfaces/sqlite-schema.md). |
-| `backfill.py` | `agentspy-backfill [--db PATH]`: builds the missing/outdated [event summaries](/interfaces/sqlite-schema.md) of a whole DB (otherwise built lazily on first read). |
+| `backfill.py` | `agentspy-backfill [--db PATH]`: builds the missing/outdated [event summaries](/interfaces/sqlite-schema.md) of a whole DB (otherwise built lazily on first read). `--check` only reports (read-only, silent when nothing is stale): `just up` runs it after the start, so whoever upgrades from a version without summaries gets the count and the command. |
 | `api.py` | Read-only REST. See [REST API](/interfaces/rest-api.md). |
 | `ws.py` | `ConnectionManager` for broadcast. See [WebSocket](/interfaces/websocket.md). |
 

@@ -34,6 +34,8 @@ up: build
     done
     if curl -sf "http://127.0.0.1:{{port}}/api/sessions" > /dev/null; then
         echo "collector on http://127.0.0.1:{{port}} (UI: /ui/, pid $(cat ../{{pidfile}}))"
+        # after an upgrade: events recorded before the summaries existed
+        uv run agentspy-backfill --db {{db}} --check || true
     else
         echo "startup failed, see {{logfile}}"; exit 1
     fi
