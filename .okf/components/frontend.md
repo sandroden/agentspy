@@ -103,6 +103,23 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   ×). `CumulativeChart` is untouched on purpose: a failed call adds 0 to
   the integral, and a flat step is the truth. Pure logic in
   `utils/roundTrips.ts`.
+  **Compactions are marked**: a `PreCompact` hook of the featured session
+  (already in the `featuredEvents` the view fetches for the user prompts —
+  a raw API read, so independent of the timeline's `showHooks` toggle)
+  becomes a violet (`--accent`) dashed vertical in `ContextChart`, labelled
+  "auto-compact" or "/compact". It sits halfway down the falling segment —
+  between the last round trip before the hook and the first one after
+  (`firstRoundTripAfter`, by `ts_start`) — and not on the round trip itself:
+  an auto-compact fires right after a `UserPromptSubmit`, so there it would
+  hide behind that prompt's green marker. The `trigger` (auto/manual) is
+  not in the event summaries: the view reads it from
+  `GET /api/events/{id}` of that one small hook event, cached by id, with
+  the plain label "compact" as fallback. Adding it to the summaries was
+  rejected: a `SUMMARY_VERSION` bump makes every stored summary stale, and
+  they are rebuilt from the payloads (lazily on read, and at the startup
+  rehydration) — far from free on a ~1 GB live DB, for one label. The
+  compaction API call itself is attributed to a synthetic child session,
+  so in the featured series the two round trips around it are adjacent.
   The chart panels render on **dark cards** in both themes (the palette
   tokens are redefined on the container, so the SVG internals — grid,
   ticks, text, legends — adapt). Clicking a point on a chart **takes you
@@ -198,6 +215,9 @@ selection/links.
   `anchorIndex()`: which round trips failed (HTTP >= 400), the runs of
   successful ones a chart line is split into, and the successful neighbour
   an error mark hangs from (unit-tested).
+- `utils/compaction.ts` — `compactLabel()` / `firstRoundTripAfter()`: the
+  label of a compaction marker from the PreCompact `trigger`, and the round
+  trip it lands before (unit-tested).
 - `utils/recentSessions.ts` — `touchRecent()` / `comparableRecent()` /
   `parseCompareCount()`: the most-recently-visited list behind the
   dashboard's "compare" (unit-tested).

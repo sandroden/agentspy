@@ -9,9 +9,10 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useSpyStore } from '../stores/spy'
-import { fetchSessionEvents } from '../api/client'
+import { fetchEventDetail, fetchSessionEvents } from '../api/client'
 import type { EventSummary, Session } from '../types'
 import { comparableRecent } from '../utils/recentSessions'
+import { compactLabel, type Compaction } from '../utils/compaction'
 import MetricCards from '../components/MetricCards.vue'
 import SessionHeader from '../components/SessionHeader.vue'
 import ContextChart from '../components/dashboard/ContextChart.vue'
@@ -183,6 +184,43 @@ const userPromptTurns = computed(() => {
   return set
 })
 
+// -- featured session's compactions (hook PreCompact) --------------------------
+// The summaries say THAT a compaction happened, not whether it was automatic or
+// a /compact: `trigger` is in the hook payload, read from the event detail (one
+// small event per compaction, cached by id) rather than widening the summaries,
+// which would rebuild every stored one from its payload.
+const preCompactEvents = computed(() =>
+  featuredEvents.value.filter((e) => e.kind === 'hook' && e.subkind === 'PreCompact'),
+)
+
+const compactTriggers = ref<Record<number, unknown>>({})
+const requestedTriggers = new Set<number>()
+
+watch(
+  preCompactEvents,
+  (events) => {
+    for (const e of events) {
+      if (requestedTriggers.has(e.id)) continue
+      requestedTriggers.add(e.id)
+      fetchEventDetail(e.id)
+        .then((detail) => {
+          const trigger = (detail.payload as { trigger?: unknown } | null)?.trigger
+          compactTriggers.value = { ...compactTriggers.value, [e.id]: trigger }
+        })
+        .catch(() => {
+          // the marker keeps the plain "compact" label
+        })
+    }
+  },
+  { immediate: true },
+)
+
+const compactions = computed<Compaction[]>(() =>
+  preCompactEvents.value.flatMap((e) =>
+    e.ts_start == null ? [] : [{ ts: e.ts_start, label: compactLabel(compactTriggers.value[e.id]) }],
+  ),
+)
+
 // -- sub-agents (descendants of the featured session) ----------------------------------
 const subagents = computed<Session[]>(() => familySessions.value.slice(1))
 
@@ -248,11 +286,17 @@ function scrollToSubagents() {
               An amber × is a call the API rejected (e.g. 529 overloaded): it carries no usage, so
               it sits at the last known context instead of reading as a drop to zero.
             </p>
+            <p class="panel-sub">
+              A violet dashed line marks a compaction (“auto-compact” when Claude Code decided
+              on its own, “/compact” when you asked for it): the conversation was replaced by its summary, which
+              is why the context falls there.
+            </p>
           </div>
           <ContextChart
             v-model:show-others="showOthers"
             :series="series"
             :user-prompt-turns="userPromptTurns"
+            :compactions="compactions"
             @jump="jumpToEvent"
           />
         </section>

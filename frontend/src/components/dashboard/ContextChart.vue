@@ -12,6 +12,10 @@
  * A failed round trip (HTTP >= 400, no usage) keeps its slot on the X axis but
  * is not a point at 0 tokens: it is an amber × hanging at the last known
  * context height, and the line breaks around it (see utils/roundTrips).
+ *
+ * A compaction of the featured session (PreCompact hook) is a labelled violet
+ * dashed vertical on the falling segment it explains: halfway between the last
+ * round trip before it and the first one after (see utils/compaction).
  */
 import { computed, ref } from 'vue'
 import type { Session, StatsItem } from '../../types'
@@ -19,6 +23,7 @@ import { useElementWidth } from '../../composables/useElementSize'
 import { formatTokens } from '../../utils/format'
 import { contextSizeFor } from '../../utils/contextGauge'
 import { anchorIndex, isFailedRoundTrip, okRuns } from '../../utils/roundTrips'
+import { firstRoundTripAfter, type Compaction } from '../../utils/compaction'
 
 interface Series {
   session: Session
@@ -32,6 +37,8 @@ const props = defineProps<{
   series: Series[]
   /** turn_index of round trips triggered by a user prompt (featured). */
   userPromptTurns: Set<number>
+  /** compactions of the featured session (PreCompact hooks), in time order. */
+  compactions?: Compaction[]
 }>()
 
 const emit = defineEmits<{ (e: 'jump', sessionId: string, eventId: number): void }>()
@@ -194,6 +201,23 @@ const promptMarkers = computed<number[]>(() => {
   return xs
 })
 
+/** Compaction markers. Not on the round trip itself but halfway down the
+ * falling segment: an auto-compact fires right after a prompt, so on the round
+ * trip it would hide behind that prompt's green marker. */
+const compactMarkers = computed(() => {
+  const featured = props.series.find((s) => s.featured)
+  if (!featured) return []
+  return (props.compactions ?? []).flatMap((c) => {
+    const idx = firstRoundTripAfter(featured.stats, c.ts)
+    if (idx == null) return []
+    const x = idx === 0 ? xFor(0) : (xFor(idx - 1) + xFor(idx)) / 2
+    // label on the right, where the context has just fallen and the top of the
+    // plot is free; on the left only when it would run off the chart
+    const flip = x + 5 + c.label.length * 6.5 > width.value - margin.right
+    return [{ key: c.ts, x, label: c.label, labelX: x + (flip ? -5 : 5), anchor: flip ? 'end' : 'start' }]
+  })
+})
+
 const yTicks = computed(() => {
   const steps = 4
   return Array.from({ length: steps + 1 }, (_, i) => {
@@ -283,6 +307,13 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
           :y2="height - margin.bottom"
           class="prompt-marker"
         />
+
+        <!-- compaction markers (featured): independent of the timeline's hooks toggle -->
+        <g v-for="m in compactMarkers" :key="'cm' + m.key" class="compact-marker">
+          <title>Context compacted ({{ m.label }}): the conversation was replaced by its summary</title>
+          <line :x1="m.x" :y1="margin.top" :x2="m.x" :y2="height - margin.bottom" />
+          <text :x="m.labelX" :y="margin.top + 10" :text-anchor="m.anchor">{{ m.label }}</text>
+        </g>
 
         <!-- one line per session, featured drawn last (on top); a polyline per
              run of successful round trips, so it never crosses a failed one -->
@@ -434,6 +465,24 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
   stroke-width: 1;
   stroke-dasharray: 2 3;
   opacity: 0.55;
+}
+
+/* compaction: violet, longer dashes and thicker than the green prompt markers */
+.compact-marker line {
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  stroke-dasharray: 6 3;
+  opacity: 0.9;
+}
+
+.compact-marker text {
+  fill: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  /* halo: stays readable over the grid and the prompt markers */
+  stroke: var(--bg);
+  stroke-width: 3;
+  paint-order: stroke;
 }
 
 .point {
