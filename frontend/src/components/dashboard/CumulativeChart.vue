@@ -4,7 +4,7 @@
  * round trip of the featured session (input + cache + output). Dragging
  * horizontally selects a band: the readout shows tokens consumed in that
  * interval (difference of the cumulative) and the cost estimate. Checkbox to
- * overlay the other top-level sessions.
+ * overlay the last few sessions the user visited.
  */
 import { computed, ref } from 'vue'
 import type { Session, StatsItem, Usage } from '../../types'
@@ -30,7 +30,9 @@ const width = useElementWidth(el, 680)
 const height = 260
 const margin = { top: 14, right: 16, bottom: 26, left: 52 }
 
-const showOthers = ref(false)
+/** "compare with other sessions": owned by the dashboard, shared by the two
+ * line charts — and what makes it load the other sessions' stats at all. */
+const showOthers = defineModel<boolean>('showOthers', { default: false })
 
 function consumed(s: StatsItem): number {
   return s.input_tokens + s.cache_read_tokens + s.cache_write_tokens + s.output_tokens
@@ -49,8 +51,8 @@ function cumulativeOf(stats: StatsItem[]): number[] {
   return out
 }
 
-/** The featured session and its own subagents are always visible; other
- * top-level sessions only show up with the checkbox. */
+/** The featured session and its own subagents are always visible; the
+ * compared sessions only show up with the checkbox. */
 const shownSeries = computed(() =>
   props.series.filter(
     (s) => (s.featured || s.subagent || showOthers.value) && s.stats.length > 0
@@ -189,8 +191,10 @@ const selection = computed(() => {
 })
 
 const hasData = computed(() => (featured.value?.stats.length ?? 0) > 0)
+/** Compared sessions with something to show. On `round_trips`, not
+ * on `stats`: theirs are only loaded once the checkbox is on. */
 const hasOthers = computed(() =>
-  props.series.some((s) => !s.featured && !s.subagent && s.stats.length > 0)
+  props.series.some((s) => !s.featured && !s.subagent && s.session.round_trips > 0)
 )
 </script>
 
@@ -203,7 +207,7 @@ const hasOthers = computed(() =>
       <div class="controls">
         <label v-if="hasOthers" class="toggle">
           <input v-model="showOthers" type="checkbox" />
-          compare with other sessions
+          compare with the last sessions you visited
         </label>
         <span class="readout">
           <template v-if="selection">

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   deleteSessions as apiDeleteSessions,
   fetchEventDetail,
@@ -10,6 +10,7 @@ import {
   type StreamHandle,
 } from '../api/client'
 import type { ContextArtifact, EventDetail, EventSummary, Session, StatsItem, WsMessage } from '../types'
+import { MAX_COMPARE_COUNT, parseCompareCount, touchRecent } from '../utils/recentSessions'
 
 /** Identity key of an artifact, for the "first appearance" computation. */
 function artifactKey(a: ContextArtifact): string {
@@ -21,6 +22,27 @@ export interface SessionNode extends Session {
 }
 
 const SHOW_HOOKS_KEY = 'agentspy.showHooks'
+const RECENT_SESSIONS_KEY = 'agentspy.recentSessions'
+const COMPARE_COUNT_KEY = 'agentspy.compareCount'
+
+/** Persisted list of visited session ids; a corrupt value is just an empty list. */
+function loadRecentSessions(): string[] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(RECENT_SESSIONS_KEY) ?? '[]')
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** Best effort: a full or unavailable localStorage must not break selection. */
+function persist(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    /* ignore */
+  }
+}
 
 export const useSpyStore = defineStore('spy', () => {
   // -- state ------------------------------------------------------------
@@ -31,6 +53,11 @@ export const useSpyStore = defineStore('spy', () => {
    * sidebar click on the dashboard (no route change) and by `openSession`;
    * `currentSessionId` is only "what the timeline has loaded". */
   const featuredSessionId = ref<string | null>(null)
+  /** Visited (= selected) sessions, newest first, persisted: the dashboard's
+   * "compare" overlays the last `compareCount` of them instead of every session
+   * in the store — to compare with a session, go and look at it. */
+  const recentSessionIds = ref<string[]>(loadRecentSessions())
+  const compareCount = ref(parseCompareCount(localStorage.getItem(COMPARE_COUNT_KEY)))
   /** events of the open session, sorted by ascending ts_start. */
   const events = ref<EventSummary[]>([])
   const stats = ref<StatsItem[]>([])
@@ -371,6 +398,17 @@ export const useSpyStore = defineStore('spy', () => {
     if (target !== cursor.value) setCursor(target)
   }
 
+  watch(featuredSessionId, (id) => {
+    if (!id) return
+    recentSessionIds.value = touchRecent(recentSessionIds.value, id)
+    persist(RECENT_SESSIONS_KEY, JSON.stringify(recentSessionIds.value))
+  })
+
+  function setCompareCount(n: number) {
+    compareCount.value = Math.min(Math.max(1, Math.round(n) || 1), MAX_COMPARE_COUNT)
+    persist(COMPARE_COUNT_KEY, String(compareCount.value))
+  }
+
   function toggleShowHooks() {
     showHooks.value = !showHooks.value
     localStorage.setItem(SHOW_HOOKS_KEY, showHooks.value ? '1' : '0')
@@ -461,6 +499,8 @@ export const useSpyStore = defineStore('spy', () => {
     sessions,
     currentSessionId,
     featuredSessionId,
+    recentSessionIds,
+    compareCount,
     events,
     stats,
     statsBySession,
@@ -498,6 +538,7 @@ export const useSpyStore = defineStore('spy', () => {
     clearSelection,
     deleteSessions,
     loadStatsFor,
+    setCompareCount,
     openContextInventory,
     closeContextInventory,
   }

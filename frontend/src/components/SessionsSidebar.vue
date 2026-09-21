@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSpyStore, type SessionNode } from '../stores/spy'
+import { MAX_COMPARE_COUNT } from '../utils/recentSessions'
 import { useTheme } from '../composables/useTheme'
 import { formatTokens } from '../utils/format'
 import { abbreviateModel } from '../utils/model'
@@ -350,6 +351,20 @@ const helpOpen = ref(false)
               🌙 Dark
             </button>
           </div>
+        </div>
+        <div class="settings-row">
+          <label for="compare-count" title="Dashboard: how many of the last sessions you visited the “compare” checkbox overlays">
+            Compare with last
+          </label>
+          <input
+            id="compare-count"
+            class="compare-count"
+            type="number"
+            min="1"
+            :max="MAX_COMPARE_COUNT"
+            :value="spy.compareCount"
+            @change="spy.setCompareCount(Number(($event.target as HTMLInputElement).value))"
+          />
         </div>
         <div class="settings-hint">More customization options will land here.</div>
       </div>
@@ -903,6 +918,21 @@ const helpOpen = ref(false)
   background-color: var(--panel-alt);
   color: var(--text);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.settings-row + .settings-row {
+  margin-top: 0.5rem;
+}
+
+.compare-count {
+  width: 3.2rem;
+  padding: 0.15rem 0.3rem;
+  font: inherit;
+  color: var(--text);
+  background-color: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  text-align: right;
 }
 
 .settings-hint {

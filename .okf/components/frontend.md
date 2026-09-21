@@ -4,7 +4,7 @@ title: Frontend (Vue 3)
 description: Interactive UI for live and replay — dashboard, vertical timeline by turn, context-fill and a tabbed detail panel.
 resource: frontend/src
 tags: [frontend, vue, vite, pinia, typescript]
-generated: { by: codex/gpt-6, at: 2026-09-21T00:00:00Z }
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
 ---
 
 Stack: **Vue 3 + Vite + TypeScript + Pinia + vue-router**, no chart
@@ -71,15 +71,26 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   `CompositionChart` (stacked area cache_read/write/input/output),
   `CumulativeChart` (token integral with drag selection), `SubagentBars`.
   **Everything is scoped to the featured session**: the two line charts
-  (`ContextChart`, `CumulativeChart`) receive one series per top-level
-  session plus the featured session's own descendants, but draw only the
-  featured one (solid) and its descendants (dashed) — the same
-  `descendantsOf(featured)` scope as `MetricCards` and `SubagentBars`, so
-  featuring a sub-agent shows it and what *it* spawned, not its parent or
-  its siblings (they used to come in via the root ancestor); the other top-level
-  sessions are opt-in behind each chart's "compare with other sessions"
-  checkbox (default off), and both axes are scaled on the shown series
-  only — an unrelated 300k-token session must not squash the featured one.
+  (`ContextChart`, `CumulativeChart`) draw the featured session (solid)
+  and its descendants (dashed) — the same `descendantsOf(featured)` scope
+  as `MetricCards` and `SubagentBars`, so featuring a sub-agent shows it
+  and what *it* spawned, not its parent or its siblings. Comparison is
+  opt-in and deliberately narrow: a "compare with the last sessions you
+  visited" checkbox (default off; **one switch owned by the view**,
+  `showOthers`, passed to both charts as `v-model:show-others`) overlays,
+  dimmed, the last `compareCount` sessions the user *visited* (default 3,
+  1–8, set in ⚙️ Customize) — not every session in the store. To compare
+  with a session you go and look at it, which puts it in the list
+  (`recentSessionIds` in the store, newest first, persisted in
+  localStorage; pure logic in `utils/recentSessions.ts`). Both axes are
+  scaled on the shown series only: an unrelated 300k-token session must
+  not squash the featured one. Both charts have a legend when more than
+  one line is drawn. **Stats are loaded lazily**: the view fetches
+  `/api/sessions/{id}/stats` only for the featured family, plus the
+  compared sessions once "compare" is on, and never for sessions with no
+  round trips. It used to fetch every session in the store on open (one
+  request, and one server-side payload re-read, per session) — the
+  dashboard must never fan out over the whole store.
   The chart panels render on **dark cards** in both themes (the palette
   tokens are redefined on the container, so the SVG internals — grid,
   ticks, text, legends — adapt). Clicking a point on a chart **takes you
@@ -171,6 +182,9 @@ selection/links.
 - `utils/playhead.ts` — `statsUpTo()` / `statsForEvent()`: the round trips
   up to the player's timestamp, and the one under the cursor. Pure
   functions (unit-tested) so the cut has one definition.
+- `utils/recentSessions.ts` — `touchRecent()` / `comparableRecent()` /
+  `parseCompareCount()`: the most-recently-visited list behind the
+  dashboard's "compare" (unit-tested).
 - `utils/usage.ts` — `contextTokens` / `consumedTokens` / `aggregateUsage` /
   `totalConsumed` / `peakContext`: the token totals of a series of round
   trips, shared by MetricCards and the player readout.

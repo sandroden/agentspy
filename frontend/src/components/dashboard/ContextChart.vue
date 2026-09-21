@@ -2,8 +2,8 @@
 /**
  * "Context per round trip": the featured session (accent, thicker) plus the
  * sessions it spawned (dashed). Y = tokens in context (input +
- * cache_read + cache_write), X = round-trip index. The other top-level
- * sessions are opt-in ("compare with other sessions", dimmed): both scales are
+ * cache_read + cache_write), X = round-trip index. The last few sessions the
+ * user visited are opt-in ("compare", dimmed): both scales are
  * computed on the shown series only, so an unrelated long session cannot
  * squash the featured one. Green markers on round trips triggered by a user
  * prompt (featured only). Clicking a point jumps to the Timeline, paused on
@@ -51,16 +51,22 @@ function contextTokens(s: StatsItem): number {
   return s.input_tokens + s.cache_read_tokens + s.cache_write_tokens
 }
 
-const showOthers = ref(false)
+/** "compare with other sessions": owned by the dashboard, shared by the two
+ * line charts — and what makes it load the other sessions' stats at all. */
+const showOthers = defineModel<boolean>('showOthers', { default: false })
 
-/** The featured session and its own subagents are always visible; other
- * top-level sessions only show up with the checkbox. */
+/** The featured session and its own subagents are always visible; the
+ * compared sessions only show up with the checkbox. */
 const shownSeries = computed(() =>
-  props.series.filter((s) => s.featured || s.subagent || showOthers.value)
+  props.series.filter(
+    (s) => (s.featured || s.subagent || showOthers.value) && s.stats.length > 0
+  )
 )
 
+/** Compared sessions with something to show. On `round_trips`, not
+ * on `stats`: theirs are only loaded once the checkbox is on. */
 const hasOthers = computed(() =>
-  props.series.some((s) => !s.featured && !s.subagent && s.stats.length > 0)
+  props.series.some((s) => !s.featured && !s.subagent && s.session.round_trips > 0)
 )
 
 const maxIndex = computed(() =>
@@ -107,6 +113,8 @@ interface SeriesView {
   dash: string | undefined
   polyline: string
   points: Point[]
+  /** highest context reached, for the legend. */
+  peak: number
 }
 
 const subagentPalette = ['#2fb5a0', '#4fb0d8', '#b08ad6', '#d8a04f']
@@ -139,11 +147,17 @@ const seriesViews = computed<SeriesView[]>(() => {
       dash: s.subagent && !featured ? '5 4' : undefined,
       polyline: points.map((p) => `${p.x},${p.y}`).join(' '),
       points,
+      peak: Math.max(0, ...points.map((p) => p.tokens)),
     }
   })
-  // featured drawn last (on top of the others)
-  return views.sort((a, b) => Number(a.featured) - Number(b.featured))
+  return views
 })
+
+/** Painting order: the featured line last, so it stays on top. The legend keeps
+ * the series order (featured, its sub-agents, the compared sessions). */
+const drawOrder = computed(() =>
+  [...seriesViews.value].sort((a, b) => Number(a.featured) - Number(b.featured))
+)
 
 /** Vertical user-prompt markers: first round trip of each prompt-turn of the featured session. */
 const promptMarkers = computed<number[]>(() => {
@@ -203,7 +217,7 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
       <div v-if="hasOthers" class="controls">
         <label class="toggle">
           <input v-model="showOthers" type="checkbox" />
-          compare with other sessions
+          compare with the last sessions you visited
         </label>
       </div>
 
@@ -243,9 +257,9 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
           class="prompt-marker"
         />
 
-        <!-- one polyline per session -->
+        <!-- one polyline per session, featured drawn last (on top) -->
         <polyline
-          v-for="v in seriesViews"
+          v-for="v in drawOrder"
           :key="v.id"
           :points="v.polyline"
           fill="none"
@@ -257,7 +271,7 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
         />
 
         <!-- interactive points -->
-        <template v-for="v in seriesViews" :key="'pts' + v.id">
+        <template v-for="v in drawOrder" :key="'pts' + v.id">
           <circle
             v-for="p in v.points"
             :key="v.id + '-' + p.idx"
@@ -273,6 +287,13 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
           />
         </template>
       </svg>
+
+      <div v-if="seriesViews.length > 1" class="legend">
+        <span v-for="v in seriesViews" :key="'lg' + v.id" class="legend-item">
+          <span class="swatch" :style="{ backgroundColor: v.color, opacity: v.opacity }"></span>
+          {{ v.title }} · peak {{ formatTokens(v.peak) }}
+        </span>
+      </div>
 
       <div
         v-if="tooltip.show"
@@ -312,6 +333,29 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
   align-items: center;
   gap: 0.35rem;
   cursor: pointer;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  margin-top: 0.35rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.swatch {
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
 }
 
 .grid {

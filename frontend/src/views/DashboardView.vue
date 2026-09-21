@@ -11,6 +11,7 @@ import { storeToRefs } from 'pinia'
 import { useSpyStore } from '../stores/spy'
 import { fetchSessionEvents } from '../api/client'
 import type { EventSummary, Session } from '../types'
+import { comparableRecent } from '../utils/recentSessions'
 import MetricCards from '../components/MetricCards.vue'
 import SessionHeader from '../components/SessionHeader.vue'
 import ContextChart from '../components/dashboard/ContextChart.vue'
@@ -74,14 +75,45 @@ const featured = computed<Session | null>(() =>
   featuredId.value ? (spy.sessions[featuredId.value] ?? null) : null,
 )
 
-// -- loading stats for all sessions (refreshed for live ones) --------
-// Sub-agents too: they have their own round trips and can be featured.
+/** Featured session + its descendants: what the charts always draw. Same scope
+ * as `subagents` (MetricCards, SubagentBars): featuring a sub-agent shows that
+ * sub-agent and whatever IT spawned — not its parent, not its siblings. */
+const familySessions = computed<Session[]>(() => {
+  const id = featuredId.value
+  const self = id ? spy.sessions[id] : undefined
+  return self ? [self, ...descendantsOf(self.id)] : []
+})
+
+/** "compare": one switch shared by the two line charts. */
+const showOthers = ref(false)
+
+/** What "compare" overlays: the last few sessions the user visited (see
+ * utils/recentSessions), not every session in the store. */
+const otherSessions = computed<Session[]>(() => {
+  const exclude = new Set(familySessions.value.map((s) => s.id))
+  return comparableRecent(
+    spy.recentSessionIds,
+    spy.compareCount,
+    (id) => !!spy.sessions[id],
+    exclude,
+  ).map((id) => spy.sessions[id])
+})
+
+// -- loading stats, lazily (refreshed for live sessions) ----------------------
+// Only what the charts draw: the featured family, plus the compared sessions
+// once "compare" is on. Each /stats call makes the server re-read and re-parse
+// that session's payloads, so it must never fan out over the whole store.
+const wantedSessions = computed<Session[]>(() =>
+  showOthers.value ? [...familySessions.value, ...otherSessions.value] : familySessions.value,
+)
+
 const loadedRoundTrips = new Map<string, number>()
 
 watch(
-  () => Object.values(spy.sessions),
-  (list) => {
-    for (const s of list) {
+  () => wantedSessions.value.map((s) => `${s.id}:${s.round_trips}`).join('|'),
+  () => {
+    for (const s of wantedSessions.value) {
+      if (s.round_trips === 0) continue // nothing to chart yet
       const prev = loadedRoundTrips.get(s.id)
       if (prev === undefined || prev !== s.round_trips) {
         loadedRoundTrips.set(s.id, s.round_trips)
@@ -89,43 +121,27 @@ watch(
       }
     }
   },
-  { immediate: true, deep: true },
+  { immediate: true },
 )
 
 /**
- * Chart series: the top-level sessions plus the featured session's own
- * descendants (dashed), so sub-agent work is visible next to the orchestrator's.
- * The charts draw the featured session and its descendants only; the other
- * top-level sessions are behind each chart's "compare with other sessions"
- * checkbox. The scope is the same `descendantsOf(featured)` used by
- * `subagents` (MetricCards, SubagentBars): featuring a sub-agent shows that
- * sub-agent and whatever IT spawned — not its parent, not its siblings.
+ * Chart series: the featured session (solid), its descendants (dashed) and the
+ * compared sessions (dimmed, drawn only while "compare" is on).
  */
-const series = computed(() => {
-  const out = topLevelSessions.value.map((s) => ({
+const series = computed(() => [
+  ...familySessions.value.map((s) => ({
     session: s,
     stats: spy.statsBySession[s.id] ?? [],
     featured: s.id === featuredId.value,
+    subagent: !!s.parent_session_id || s.id !== featuredId.value,
+  })),
+  ...otherSessions.value.map((s) => ({
+    session: s,
+    stats: spy.statsBySession[s.id] ?? [],
+    featured: false,
     subagent: false,
-  }))
-  const id = featuredId.value
-  if (id) {
-    const self = spy.sessions[id]
-    // A featured sub-agent is not among the top-level ones: add it explicitly.
-    if (self?.parent_session_id) {
-      out.push({ session: self, stats: spy.statsBySession[id] ?? [], featured: true, subagent: true })
-    }
-    for (const d of descendantsOf(id)) {
-      out.push({
-        session: d,
-        stats: spy.statsBySession[d.id] ?? [],
-        featured: false,
-        subagent: true,
-      })
-    }
-  }
-  return out
-})
+  })),
+])
 
 const featuredStats = computed(() =>
   featuredId.value ? (spy.statsBySession[featuredId.value] ?? []) : [],
@@ -168,9 +184,7 @@ const userPromptTurns = computed(() => {
 })
 
 // -- sub-agents (descendants of the featured session) ----------------------------------
-const subagents = computed<Session[]>(() =>
-  featuredId.value ? descendantsOf(featuredId.value) : [],
-)
+const subagents = computed<Session[]>(() => familySessions.value.slice(1))
 
 // -- navigation -------------------------------------------------------------
 /** Click on a sub-agent bar: features it (the charts become its own). */
@@ -233,7 +247,12 @@ function scrollToSubagents() {
               of your prompts. The red line is the featured model's context window (200k or 1M).
             </p>
           </div>
-          <ContextChart :series="series" :user-prompt-turns="userPromptTurns" @jump="jumpToEvent" />
+          <ContextChart
+            v-model:show-others="showOthers"
+            :series="series"
+            :user-prompt-turns="userPromptTurns"
+            @jump="jumpToEvent"
+          />
         </section>
 
         <section class="panel">
@@ -255,7 +274,11 @@ function scrollToSubagents() {
               to measure how much a stretch of the conversation cost.
             </p>
           </div>
-          <CumulativeChart :series="series" :featured-model="featured?.model ?? null" />
+          <CumulativeChart
+            v-model:show-others="showOthers"
+            :series="series"
+            :featured-model="featured?.model ?? null"
+          />
         </section>
 
         <section v-if="subagents.length" ref="subagentPanel" class="panel">
