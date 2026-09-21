@@ -156,6 +156,23 @@ async def _handle_round_trip(app: Starlette, record: dict) -> None:
         await ws_manager.broadcast_session(sessions[0])
 
 
+def _rehydrate_correlator(store: Store, correlator: Correlator) -> None:
+    """Rehydrates the correlation state from the DB: without it a restart would
+    restart turn_index from 1 and lose the joins by tool_use_id. It is
+    best-effort: on failure it logs and starts empty (never block startup).
+
+    A function of its own ON PURPOSE: the snapshot holds the deserialized
+    payloads of every event of the recent sessions. As a local of ``lifespan``
+    — a generator suspended on its ``yield`` for the whole life of the server —
+    it would never be released; here it dies on return."""
+    try:
+        hours = float(os.environ.get("AGENTSPY_REHYDRATE_HOURS", DEFAULT_REHYDRATE_HOURS))
+        snap = store.rehydration_snapshot(time.time() - hours * 3600)
+        correlator.rehydrate(snap["sessions"], snap["events"])
+    except Exception:
+        logger.exception("agentspy: correlator rehydration failed, starting empty")
+
+
 async def ui_not_built(request: Request) -> Response:
     return JSONResponse(
         {"error": "frontend not built: run the build in frontend/ (npm run build)"},
@@ -181,15 +198,7 @@ def create_app(db_path: str | None = None, upstream: str | None = None) -> Starl
         app.state.runtime = get_runtime()
         app.state.store = Store(db_path or default_db_path(), runtime=app.state.runtime)
         app.state.correlator = Correlator(runtime=app.state.runtime)
-        # Rehydrate the correlation state from the DB: without it a restart would
-        # restart turn_index from 1 and lose the joins by tool_use_id. It is
-        # best-effort: on failure it logs and starts empty (never block startup).
-        try:
-            hours = float(os.environ.get("AGENTSPY_REHYDRATE_HOURS", DEFAULT_REHYDRATE_HOURS))
-            snap = app.state.store.rehydration_snapshot(time.time() - hours * 3600)
-            app.state.correlator.rehydrate(snap["sessions"], snap["events"])
-        except Exception:
-            logger.exception("agentspy: correlator rehydration failed, starting empty")
+        _rehydrate_correlator(app.state.store, app.state.correlator)
         app.state.ws_manager = ConnectionManager()
         app.state.client = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=15, read=None, write=60, pool=15)

@@ -201,3 +201,31 @@ def test_api_artifact_content(tmp_path):
         assert client.get(f"/api/events/{event_id}/artifact").status_code == 400
         r = client.get(f"/api/events/{event_id}/artifact?key=claude-md|/nope/CLAUDE.md")
         assert r.status_code == 404
+
+
+def test_rehydration_snapshot_is_released_after_startup(tmp_path, monkeypatch):
+    """The snapshot carries the deserialized payloads of the recent sessions:
+    it must not outlive the startup. As a local of the `lifespan` generator
+    (suspended on its yield while the server runs) it would stay alive."""
+    import gc
+    import weakref
+
+    from agentspy_server.store import Store
+
+    class Snapshot(dict):  # a plain dict cannot be weakly referenced
+        pass
+
+    refs = []
+    original = Store.rehydration_snapshot
+
+    def tracked(self, since_ts):
+        snap = Snapshot(original(self, since_ts))
+        refs.append(weakref.ref(snap))
+        return snap
+
+    monkeypatch.setattr(Store, "rehydration_snapshot", tracked)
+    app = create_app(db_path=str(tmp_path / "snap.db"), upstream="http://unused.invalid")
+    with TestClient(app):
+        gc.collect()
+        assert len(refs) == 1
+        assert refs[0]() is None

@@ -1,6 +1,7 @@
 # Bundle Update Log
 
 ## 2026-09-21
+* **Fix**: [collector server](/components/collector-server.md), [correlation](/design/correlation.md) — startup rehydration moved into `_rehydrate_correlator()`: as a local of the `lifespan` generator the snapshot (deserialized payloads of the sessions of the last 48 h) stayed alive for the whole life of the process.
 * **Fix**: [SQLite schema](/interfaces/sqlite-schema.md), [ingest API](/interfaces/ingest-api.md), [collector server](/components/collector-server.md) — after an insert the ingest path reads back ONE event (`Store.get_event_summary`) and ONE session (`Store.get_sessions(only=...)`) for the WebSocket broadcast, instead of re-reading (and deserializing) the whole session and aggregating the whole `events` table at every ingested event.
 * **Fix**: [frontend](/components/frontend.md) — `loadStatsFor` deduplicates in-flight `/stats` requests per session, and `loadSession` goes through it: a timeline open no longer asks the server for the same (expensive) series two or three times.
 * **Update**: [frontend](/components/frontend.md) — dashboard stats loaded lazily and comparison narrowed: `/stats` is fetched only for the featured session and its descendants, and "compare" overlays the last `compareCount` sessions the user visited (default 3, configurable in Customize; `recentSessionIds` in the store, `utils/recentSessions.ts`) instead of every top-level session. The switch moved from the two charts into the view (`showOthers`, `v-model:show-others`), so it is one for both; `ContextChart` gets a legend.

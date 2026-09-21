@@ -43,6 +43,11 @@ Only true model calls (`ProviderAdapter.is_model_call`: body with
 `messages` + path ending in `/messages`) are correlated and persisted
 (HEAD, `/v1/models`, `count_tokens` are discarded).
 
+Startup rehydration lives in `_rehydrate_correlator()`, a function of its
+own and not inline in `lifespan`: the snapshot holds the deserialized
+payloads of the recent sessions, and a local of the `lifespan` generator
+(suspended on its `yield` while the server runs) would never be released.
+
 After every insert (`_handle_round_trip()`, `/ingest/hook`, `/ingest/mcp`)
 the WebSocket broadcast reads back ONE event (`Store.get_event_summary`)
 and ONE session (`Store.get_sessions(only=...)`): cost independent of the

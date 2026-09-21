@@ -4,9 +4,7 @@ title: Traffic ↔ session correlation
 description: How the proxy round trips (without a session_id) are assigned to sessions, turns and subagents — the most delicate part of the backend.
 resource: server/agentspy_server/correlate.py
 tags: [correlation, sessions, subagents]
-generated:
-  by: process:okf-migrate
-  at: 2026-07-07T00:00:00Z
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
 ---
 
 The traffic that crosses the proxy carries no `session_id`: the
@@ -53,8 +51,9 @@ text differs from the previous one.
 The `Correlator` is in-memory: without rehydration a collector restart
 would make `turn_index` start over from 1 (round trips renumbered and
 overlapping), the hook-less round trips would create new `syn-` sessions
-and the MCP/subagent joins (`tool_use_id`) would be lost. In the lifespan
-(`app.py`) `Correlator.rehydrate` reconstructs from the store the
+and the MCP/subagent joins (`tool_use_id`) would be lost. At startup
+(`_rehydrate_correlator` in `app.py`, called by the lifespan — a separate
+function so that the snapshot is released on return) `Correlator.rehydrate` reconstructs from the store the
 essential state of the recently active sessions (window
 `AGENTSPY_REHYDRATE_HOURS`, default 48h): the maximum `turn_index` per
 session, `has_hooks`, `fingerprint_to_session` and
