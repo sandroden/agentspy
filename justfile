@@ -25,7 +25,13 @@ up: build
     cd server
     AGENTSPY_PORT={{port}} AGENTSPY_DB={{db}} nohup uv run agentspy > ../{{logfile}} 2>&1 &
     echo $! > ../{{pidfile}}
-    sleep 1
+    # the startup runs the DB migrations: on a large DB it takes a few seconds,
+    # so poll instead of a fixed sleep (which reported a failure on a live start)
+    for _ in $(seq 30); do
+        curl -sf "http://127.0.0.1:{{port}}/api/sessions" > /dev/null && break
+        kill -0 "$(cat ../{{pidfile}})" 2>/dev/null || break
+        sleep 0.5
+    done
     if curl -sf "http://127.0.0.1:{{port}}/api/sessions" > /dev/null; then
         echo "collector on http://127.0.0.1:{{port}} (UI: /ui/, pid $(cat ../{{pidfile}}))"
     else
