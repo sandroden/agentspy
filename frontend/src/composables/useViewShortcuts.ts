@@ -20,13 +20,17 @@ export function useViewShortcuts() {
   const { toggle } = useViewSwitch()
 
   function onKeydown(e: KeyboardEvent) {
+    // a held key repeats ~30 times a second, and every flip is a route change
+    // plus a reload of the view
+    if (e.repeat) return
     // leave browser/OS shortcuts alone (Ctrl+D bookmarks, Cmd+D, Alt+D…)
     if (e.ctrlKey || e.metaKey || e.altKey) return
     // typing, not commanding (same guard as TimeControls, plus contenteditable)
     const target = e.target as HTMLElement | null
     if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return
     if (document.querySelector(MODAL_SELECTOR)) return
-    if (e.key !== TOGGLE_KEY) return
+    // caps lock (or shift) must not silently kill the shortcut
+    if (e.key.toLowerCase() !== TOGGLE_KEY) return
     e.preventDefault()
     toggle()
   }
