@@ -5,7 +5,8 @@ okf_version: "0.2"
 # agentspy — Knowledge Bundle
 
 Educational tool to spy on and visualize, in real time, the
-communication between Claude Code and the Anthropic API.
+communication between coding agents and model providers, including
+Claude Code/Anthropic and Codex/OpenAI Responses.
 
 # Overview
 

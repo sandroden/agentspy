@@ -2,6 +2,10 @@ import { describe, it, expect } from 'vitest'
 import { contextSizeFor, contextGauge, BLOCKS_TOTAL } from './contextGauge'
 
 describe('contextSizeFor', () => {
+  it('does not invent a window size for OpenAI models', () => {
+    expect(contextSizeFor('gpt-5.4')).toBeNull()
+    expect(contextSizeFor('o3')).toBeNull()
+  })
   it('current 1M families → 1M', () => {
     expect(contextSizeFor('claude-opus-4-8')).toBe(1_000_000)
     expect(contextSizeFor('claude-sonnet-5')).toBe(1_000_000)

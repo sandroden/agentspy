@@ -10,6 +10,7 @@ const ICON: Record<ArtifactKind, string> = {
   'file-ref': '🔖',
   'read-file': '📄',
   tools: '🔧',
+  skill: '🎓',
 }
 
 /** Short label for the kind (for groupings/legends). */
@@ -22,6 +23,7 @@ const KIND_LABEL: Record<ArtifactKind, string> = {
   'file-ref': 'Referenced file (not loaded)',
   'read-file': 'Read file',
   tools: 'Tools',
+  skill: 'Skill',
 }
 
 export function artifactIcon(kind: ArtifactKind): string {

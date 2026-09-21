@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Launch Codex through AgentSpy without editing Codex configuration.
+
+Usage: codex-spy [--spy-url URL] [--spy-tag TAG] [--spy-auth api|chatgpt]
+                 [--spy-websocket] [--] [codex arguments...]
+Examples: codex-spy --spy-tag baseline
+          codex-spy --spy-auth api -- exec 'Explain this project'
+"""
+import argparse
+import json
+import os
+from urllib.parse import urlparse
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, add_help=False)
+    parser.add_argument('--spy-url', default=os.environ.get('AGENTSPY_URL', 'http://127.0.0.1:8085'))
+    parser.add_argument('--spy-tag', default=os.environ.get('AGENTSPY_TAG', 'codex'))
+    parser.add_argument('--spy-auth', choices=['api', 'chatgpt'], default='chatgpt')
+    parser.add_argument('--spy-websocket', action='store_true')
+    parser.add_argument('--spy-help', action='help')
+    args, rest = parser.parse_known_args()
+    if rest[:1] == ['--']:
+        rest = rest[1:]
+    url = args.spy_url.rstrip('/')
+    parsed = urlparse(url)
+    if parsed.scheme not in ('http', 'https') or not parsed.netloc or parsed.query or parsed.fragment:
+        parser.error('--spy-url must be an HTTP(S) collector URL without a query or fragment')
+    # AgentSpy joins its upstream origin with the incoming path. ChatGPT's
+    # backend and API-key mode use different paths and must use separate instances.
+    path = '/backend-api/codex' if args.spy_auth == 'chatgpt' else '/v1'
+    auth = 'requires_openai_auth=true' if args.spy_auth == 'chatgpt' else 'env_key="OPENAI_API_KEY"'
+    provider = '{name="AgentSpy",base_url=' + json.dumps(url + path) + ',wire_api="responses",' + auth + ',supports_websockets=' + str(args.spy_websocket).lower() + ',http_headers={"x-agentspy-tag"=' + json.dumps(args.spy_tag) + '}}'
+    env = {**os.environ, 'AGENTSPY_URL': url, 'AGENTSPY_TAG': args.spy_tag}
+    cmd = ['codex', '-c', 'model_provider="agentspy"', '-c', 'model_providers.agentspy=' + provider, *rest]
+    os.execvpe(cmd[0], cmd, env)
+
+
+if __name__ == '__main__':
+    main()

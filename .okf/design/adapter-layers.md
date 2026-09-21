@@ -3,7 +3,12 @@ type: Design
 title: Adapter layers — provider and agent runtime
 description: Two axes of specialization (providers/ for the LLM protocol, runtimes/ for the coding-agent conventions) behind which all of the backend's Anthropic/Claude Code knowledge is confined.
 tags: [design, extensibility, provider, runtime]
-generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
+generated:
+  by: codex/gpt-6
+  at: 2026-09-22T00:00:00Z
+sources:
+  - resource: "server/agentspy_server/providers/base.py"
+  - resource: "server/agentspy_server/runtimes/base.py"
 ---
 
 The backend's coupling to "Claude Code talking to Anthropic" lives on two
@@ -17,8 +22,9 @@ registry + environment variable:
 
 Supporting **opencode with Anthropic models** = a new `AgentRuntime` —
 done: `runtimes/opencode.py` + [ingest plugin](/components/opencode-plugin.md),
-validated E2E on 2026-07-16. Supporting **codex/OpenAI** = a new
-`ProviderAdapter` (Responses API parser) + a new `AgentRuntime`. The
+validated E2E on 2026-07-16. Supporting **Codex/OpenAI Responses** is implemented by
+`openai_responses.py` + `runtimes/codex.py`; see the
+[Codex runbook](/runbooks/codex.md). The
 concrete combinations are in the
 [agent × provider matrix](/runbooks/agent-provider-matrix.md).
 
@@ -34,10 +40,9 @@ Anthropic's Messages API**. Consequences:
 
 - for Anthropic the translation is ~identity → the DBs already captured
   stay valid with no migration;
-- the frontend (which dispatches on `block.type` and reads the usage
-  columns) does not change: a new provider *translates* its wire format
-  into this model at ingest time, inside `StreamCollector.finalize()` and
-  `normalize_usage()`;
+- the frontend dispatches on `block.type` and neutral usage columns;
+  providers translate outputs at ingest and readers select a normalized
+  request view when available;
 - the raw request body stays persisted as it was passed over the wire: it
   is the educational material, it is not normalized away.
 
@@ -91,12 +96,20 @@ user opens it (`GET /api/events/{id}/artifact`).
   server.
 - The *generic* [correlation](/design/correlation.md) heuristics (sha256
   fingerprint, synthetic sessions, structural turn detection) stay in the
-  `Correlator`; from the runtime it only takes the vocabulary.
+  `Correlator`; the runtime can also provide authoritative session/turn identities.
 - The **frontend** is not (yet) parameterized: model families, context
-  windows, pricing, tool icons remain Claude-centric tables in
+  windows, pricing, tool icons are extensible tables in
   `frontend/src/utils/` — extensible, but outside these layers.
 
-# Citations
+# Responses integration
 
-[1] `server/agentspy_server/providers/base.py` — the neutral model's contract and rationale.
-[2] `server/agentspy_server/runtimes/base.py` — the runtime layer's contract and boundaries.
+`ProviderAdapter.prepare_record(record, lookup)` adds `request.normalized`
+and `context_analysis` before correlation; raw `request.body` stays intact.
+Readers use `request_view` with a legacy raw-body fallback. The frontend now
+uses the normalized view for request rendering and snippets.
+`AgentRuntime.request_identity` optionally supplies authoritative session/turn
+IDs; `child_session_id` and `native_child_sessions` allow native child identities.
+The original fingerprint heuristics remain the fallback.
+
+OpenAI models have a family color and tool icons. Unknown costs and context
+limits are unavailable rather than inherited from Claude defaults.

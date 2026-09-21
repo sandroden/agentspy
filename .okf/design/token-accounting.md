@@ -68,10 +68,7 @@ folded into `input_tokens`:
   rate of the advisor's own model** (no cache; a cache read would be
   priced as such should it ever appear), its output at the output rate;
   a missing model may use the session model, while unknown rates remain
-  unavailable (`null`, displayed as `n/a`), including in combined totals
-  (`sumCosts`): `pricingFor` no longer falls back to the opus tier, a price
-  that looks real is worse than none. An empty usage costs $0 whatever the
-  model. It is kept out of `estimateCost(usage)`:
+  unavailable (`null`, displayed as `n/a`), including in combined totals. It is kept out of `estimateCost(usage)`:
   `seriesCost()` / `sessionCost()` add the two, and the cost card shows
   "of which 🧭 advisor $N". For sessions the server sums the records apart
   (`advisor` / `advisor_incl_children`, one entry per advisor model — see
@@ -153,3 +150,7 @@ descendants — see [SQLite schema](/interfaces/sqlite-schema.md)); the
 advisor calls are aggregated next to them, never into them. The
 "cumulative consumption" in the dashboard is the integral of the tokens
 over time.
+
+# Codex support
+
+For OpenAI Responses, new input is input_tokens minus input_tokens_details.cached_tokens. Output includes reasoning already; no extra reasoning charge is added. Rates come from the OpenAI list by model id (longest matching id; cached input = cache read, no cache write; `-pro` and unlisted ids → n/a), as an API-equivalent figure also for a ChatGPT login. Unavailable context limits have no reference line. See the [Codex runbook](/runbooks/codex.md).

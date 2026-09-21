@@ -17,6 +17,7 @@ import logging
 import time
 from typing import Awaitable, Callable
 
+import anyio
 import httpx
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
@@ -31,7 +32,10 @@ TAG_HEADER = "x-agentspy-tag"
 SKIP_REQ_HEADERS = {"host", "content-length", "accept-encoding", "connection"}
 SKIP_RESP_HEADERS = {"content-length", "content-encoding", "transfer-encoding", "connection"}
 # never store these in clear text
-SENSITIVE_HEADERS = {"authorization", "x-api-key", "cookie", "proxy-authorization"}
+# chatgpt-account-id: not a credential, but it identifies the ChatGPT account
+SENSITIVE_HEADERS = {
+    "authorization", "x-api-key", "cookie", "proxy-authorization", "chatgpt-account-id",
+}
 
 OnEvent = Callable[[dict], Awaitable[None]]
 
@@ -119,7 +123,10 @@ class ProxyForwarder:
         }
         content_type = upstream_resp.headers.get("content-type", "")
 
-        if "text/event-stream" in content_type:
+        if self.provider.is_streaming_response(
+            request.url.path, body_json if isinstance(body_json, dict) else None,
+            upstream_resp.status_code, content_type,
+        ):
             collector = self.provider.stream_collector()
 
             async def tee():
@@ -132,15 +139,19 @@ class ProxyForwarder:
                         collector.feed(chunk)
                         yield chunk
                 finally:
-                    await upstream_resp.aclose()
-                    record["timing"]["total_s"] = round(time.time() - t_start, 3)
-                    record["response"] = collector.finalize()
-                    # The bytes have already been delivered to the client: a
-                    # store error must not turn a successful round trip into 500.
-                    try:
-                        await self._emit(record)
-                    except Exception:
-                        logger.exception("agentspy: SSE record emission failed")
+                    # Codex closes immediately after response.completed, cancelling
+                    # Starlette's stream task. Finish recording inside a shield so
+                    # a successfully delivered call cannot disappear from the DB.
+                    with anyio.CancelScope(shield=True):
+                        await upstream_resp.aclose()
+                        record["timing"]["total_s"] = round(time.time() - t_start, 3)
+                        record["response"] = collector.finalize()
+                        # The bytes have already been delivered to the client: a
+                        # store error must not turn a successful round trip into 500.
+                        try:
+                            await self._emit(record)
+                        except Exception:
+                            logger.exception("agentspy: SSE record emission failed")
 
             return StreamingResponse(
                 tee(), status_code=upstream_resp.status_code, headers=resp_headers

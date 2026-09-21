@@ -63,7 +63,7 @@ const CONTEXT_LIMIT = computed(() => {
   return contextSizeFor(model)
 })
 /** Draw the limit line once usage reaches ~40% of the window. */
-const LIMIT_VISIBLE_THRESHOLD = computed(() => CONTEXT_LIMIT.value * 0.4)
+const LIMIT_VISIBLE_THRESHOLD = computed(() => (CONTEXT_LIMIT.value ?? Infinity) * 0.4)
 
 const el = ref<HTMLElement | null>(null)
 const width = useElementWidth(el, 680)
@@ -105,7 +105,7 @@ const maxReal = computed(() =>
 const showLimit = computed(() => maxReal.value > LIMIT_VISIBLE_THRESHOLD.value)
 
 const yMax = computed(() =>
-  showLimit.value ? Math.max(maxReal.value, CONTEXT_LIMIT.value) : maxReal.value
+  showLimit.value ? Math.max(maxReal.value, CONTEXT_LIMIT.value ?? 0) : maxReal.value
 )
 
 function xFor(i: number): number {
@@ -264,7 +264,7 @@ const yTicks = computed(() => {
   })
 })
 
-const limitY = computed(() => yFor(CONTEXT_LIMIT.value))
+const limitY = computed(() => yFor(CONTEXT_LIMIT.value ?? 0))
 
 // -- tooltip -----------------------------------------------------------------
 const tooltip = ref<{
@@ -341,7 +341,7 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
             class="limit-line"
           />
           <text :x="width - margin.right" :y="limitY - 5" class="limit-label" text-anchor="end">
-            {{ formatTokens(CONTEXT_LIMIT) }} limit
+            {{ formatTokens(CONTEXT_LIMIT ?? 0) }} limit
           </text>
         </g>
 

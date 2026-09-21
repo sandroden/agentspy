@@ -15,20 +15,20 @@ const usedTokens = computed(
 
 const size = computed(() => props.contextSize ?? contextSizeFor(props.model))
 
-const gauge = computed(() => contextGauge(usedTokens.value, size.value))
+const gauge = computed(() => size.value == null ? null : contextGauge(usedTokens.value, size.value))
 
 const cells = computed(() =>
-  Array.from({ length: BLOCKS_TOTAL }, (_, i) => i < gauge.value.filled)
+  Array.from({ length: BLOCKS_TOTAL }, (_, i) => i < (gauge.value?.filled ?? 0))
 )
 
 const title = computed(
   () =>
-    `context ${gauge.value.pct}% (${formatTokens(usedTokens.value)}/${formatTokens(size.value)}) — non-linear bar, same criterion as the statusline`
+    size.value == null || !gauge.value ? 'Context window size unavailable' : `context ${gauge.value.pct}% (${formatTokens(usedTokens.value)}/${formatTokens(size.value)}) — non-linear bar, same criterion as the statusline`
 )
 </script>
 
 <template>
-  <div class="context-gauge" :title="title">
+  <div v-if="gauge" class="context-gauge" :title="title">
     <span class="bracket">[</span>
     <span class="cells">
       <span
@@ -42,6 +42,7 @@ const title = computed(
     <span class="bracket">]</span>
     <span class="pct" :style="{ color: gauge.color }">{{ gauge.pct }}%</span>
   </div>
+  <span v-else class="context-gauge" :title="title">{{ formatTokens(usedTokens) }} tokens · limit n/a</span>
 </template>
 
 <style scoped>

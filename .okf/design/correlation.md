@@ -4,7 +4,9 @@ title: Traffic ↔ session correlation
 description: How the proxy round trips (without a session_id) are assigned to sessions, turns and subagents — the most delicate part of the backend.
 resource: server/agentspy_server/correlate.py
 tags: [correlation, sessions, subagents]
-generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
+generated:
+  by: codex/gpt-6
+  at: 2026-09-22T00:00:00Z
 ---
 
 The traffic that crosses the proxy carries no `session_id`: the
@@ -124,3 +126,13 @@ best-effort: on failure it logs and starts empty.
   the compaction call falls back to the previous behaviour: a synthetic
   session — top-level and untitled without a hooked parent (still flagged
   `subkind='compaction'`), the generic `service` child when reworded.
+
+# Codex support
+
+Codex supplies native thread and turn IDs, preferring per-frame metadata over WebSocket handshake headers. These override prompt fingerprints; hook and wire turn IDs are deduplicated, including after rehydration. Child identities remain native thread IDs. See the [Codex runbook](/runbooks/codex.md).
+
+Codex rehydration consumes the persisted `turn_id` with the event's current
+`turn_index`, restoring the native-turn map without payload reads. The stored
+fingerprint uses native thread identity when available, even when the request
+has no user message; otherwise it uses the normalized request view. Hook-only
+turns are restored too, so the next wire call for that turn is not counted twice.

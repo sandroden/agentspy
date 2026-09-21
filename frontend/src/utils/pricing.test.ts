@@ -34,6 +34,24 @@ describe('pricingFor', () => {
     expect(estimateCost({ ...empty, output_tokens: 1 }, null)).toBeNull()
   })
 
+  it('prices OpenAI models by the longest matching id', () => {
+    expect(pricingFor('gpt-6-astra')).toMatchObject({ input: 10, cache_read: 1, output: 50 })
+    expect(pricingFor('gpt-5.4')!.input).toBe(2.5)
+    expect(pricingFor('gpt-5.4-mini')!.input).toBe(0.75)
+    expect(pricingFor('gpt-5.4-2026-03-05')!.input).toBe(2.5)
+    expect(pricingFor('gpt-5.1-codex-max')!.input).toBe(1.25)
+    expect(pricingFor('gpt-5.1-codex-mini')!.input).toBe(0.25)
+    expect(pricingFor('openai/gpt-5-mini')!.output).toBe(2)
+    // no cache write on OpenAI: a write, should one be reported, is plain input
+    expect(pricingFor('o3')!.cache_write_1h).toBe(2)
+  })
+
+  it('an OpenAI model outside the list stays unavailable', () => {
+    expect(pricingFor('gpt-5.5-pro')).toBeNull()
+    expect(pricingFor('gpt-4o')).toBeNull()
+    expect(pricingFor('gpt-test')).toBeNull()
+  })
+
   it('separates the sonnet generations: 5 is cheaper than 4.x', () => {
     expect(pricingFor('claude-sonnet-4-6')!.input).toBe(3)
     expect(pricingFor('claude-sonnet-4-6')!.cache_read).toBe(0.3)

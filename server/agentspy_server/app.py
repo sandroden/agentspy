@@ -30,6 +30,7 @@ from . import api, ingest
 from .correlate import Correlator
 from .providers import ProviderAdapter, get_provider
 from .proxy import ProxyForwarder
+from .responses_ws import relay as responses_ws_relay
 from .runtimes import get_runtime
 from .store import Store, default_db_path
 from .ws import ConnectionManager
@@ -77,6 +78,7 @@ async def _handle_round_trip(app: Starlette, record: dict) -> None:
     if not provider.is_model_call(record.get("path") or "", body if isinstance(body, dict) else None):
         return
 
+    await asyncio.to_thread(provider.prepare_record, record, store.response_record)
     info = correlator.correlate_round_trip(record)
     session_id = info["session_id"]
 
@@ -102,7 +104,7 @@ async def _handle_round_trip(app: Starlette, record: dict) -> None:
     # suggestions, probe...); "service" stays as the fallback for what it does
     # not recognize, and as a weak title it never overwrites a sharper one
     # already found on another round trip of the same session.
-    service_title = None
+    service_title = info.get("service_kind")
     title_weak = False
     if session_id.startswith("syn-") and info.get("parent_session_id"):
         runtime = app.state.runtime
@@ -193,7 +195,9 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
 
 def create_app(db_path: str | None = None, upstream: str | None = None) -> Starlette:
-    upstream = upstream or os.environ.get("AGENTSPY_UPSTREAM", DEFAULT_UPSTREAM)
+    upstream = upstream or os.environ.get("AGENTSPY_UPSTREAM") or (
+        "https://api.openai.com" if get_provider().name == "openai-responses" else DEFAULT_UPSTREAM
+    )
 
     @asynccontextmanager
     async def lifespan(app: Starlette):
@@ -222,6 +226,7 @@ def create_app(db_path: str | None = None, upstream: str | None = None) -> Starl
 
     routes = list(api.routes) + list(ingest.routes)
     routes.append(WebSocketRoute("/ws", ws_endpoint))
+    routes.append(WebSocketRoute("/{path:path}", responses_ws_relay))
 
     if FRONTEND_DIST.is_dir():
         async def ui_spa(request: Request) -> Response:

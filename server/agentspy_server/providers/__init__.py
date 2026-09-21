@@ -10,10 +10,12 @@ from __future__ import annotations
 import os
 
 from .anthropic import AnthropicAdapter
+from .openai_responses import OpenAIResponsesAdapter
 from .base import ProviderAdapter, StreamCollector
 
 PROVIDERS: dict[str, type[ProviderAdapter]] = {
     "anthropic": AnthropicAdapter,
+    "openai-responses": OpenAIResponsesAdapter,
 }
 
 

@@ -395,3 +395,7 @@ selection/links.
 - `utils/command.ts` — recognizes slash-commands / skills in user
   messages (see [skill & commands](/design/skill-recognition.md)).
 - `utils/format.ts`, `composables/useElementSize.ts`.
+
+# Codex support
+
+Request rendering, snippets and artifacts accept request.normalized with a raw-body fallback. Raw JSON remains intact. Partial/reconstructed context is labeled; OpenAI costs come from a per-model-id list in `utils/pricing.ts` (`n/a` outside it); context limits are not guessed. See the [Codex runbook](/runbooks/codex.md).

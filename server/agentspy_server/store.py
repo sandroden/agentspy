@@ -19,6 +19,7 @@ from typing import Any
 
 from .correlate import COMPACTION_SUBKIND, fingerprint, fingerprint_inputs
 from .providers import ProviderAdapter, get_provider
+from .request_view import request_view
 from .runtimes import AgentRuntime, get_runtime
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,10 @@ CREATE TABLE IF NOT EXISTS event_summaries (
 CREATE INDEX IF NOT EXISTS idx_events_session_ts ON events(session_id, ts_start);
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind);
 CREATE INDEX IF NOT EXISTS idx_events_turn ON events(turn_index);
+-- Index only the lightweight summaries, never the payload overflow pages.
+CREATE INDEX IF NOT EXISTS idx_summaries_response ON event_summaries(
+    json_extract(summary, '$.provider'), json_extract(summary, '$.response_id'), event_id DESC
+);
 """
 
 
@@ -122,7 +127,7 @@ def _snippet_from_payload(kind: str, subkind: str | None, payload: dict | None) 
                     return block["text"][:160]
                 if block.get("type") == "tool_use":
                     return f"tool_use: {block.get('name')}"
-            body = (payload.get("request") or {}).get("body") or {}
+            body = request_view(payload)
             messages = body.get("messages") or []
             if messages:
                 content = messages[-1].get("content")
@@ -155,21 +160,25 @@ def _input_snippet_from_payload(kind: str, payload: dict | None, runtime: AgentR
     if not payload or kind != "round_trip":
         return ""
     try:
-        body = (payload.get("request") or {}).get("body") or {}
+        body = request_view(payload)
         for message in body.get("messages") or []:
             if message.get("role") != "user":
                 continue
             content = message.get("content")
             if isinstance(content, str):
                 return content.strip()[:160]
+            injected = False
             if isinstance(content, list):
                 for block in content:
                     if not isinstance(block, dict) or block.get("type") != "text":
                         continue
                     text = (block.get("text") or "").strip()
                     if not text or runtime.is_system_reminder(text):
+                        injected = injected or bool(text)
                         continue
                     return runtime.command_snippet(text) or text[:160]
+            if injected:
+                continue  # a message of injected blocks only (Codex preamble): the prompt follows
             return ""  # first user message found but with no useful text
     except Exception:
         return ""
@@ -248,15 +257,23 @@ def build_summary(
         summary["messages_chars"] = (analysis.get("messages") or {}).get("chars")
         # Educational inventory of the items that entered the context
         # (identity + size, never the content).
-        summary["artifacts"] = runtime.extract_artifacts(request.get("body"))
+        summary["artifacts"] = runtime.extract_artifacts(request_view(payload))
         # Correlator rehydration: the fingerprint is stored already computed
-        # (same inputs as live correlation), null when there is no user message.
+        # (same inputs as live correlation), null without a user message or native identity.
         system, first_user, session_key, _ = fingerprint_inputs(
             payload or {}, runtime.session_id_header
         )
+        identity = runtime.request_identity(payload or {}) or {}
+        direct_id = identity.get("session_id")
         summary["fingerprint"] = (
+            fingerprint(None, None, direct_id) if direct_id else
             fingerprint(system, first_user, session_key) if first_user is not None else None
         )
+        if identity.get("turn_id"):
+            summary["turn_id"] = identity["turn_id"]
+        if (payload or {}).get("provider") == "openai-responses":
+            summary["provider"] = "openai-responses"
+            summary["response_id"] = (((payload or {}).get("response") or {}).get("message") or {}).get("id")
         message = ((payload or {}).get("response") or {}).get("message") or {}
         summary["tool_use_ids"] = [
             b["id"]
@@ -271,6 +288,8 @@ def build_summary(
         if advisor:
             summary["advisor"] = advisor
     elif kind == "hook":
+        if runtime.native_child_sessions and (payload or {}).get("turn_id"):
+            summary["turn_id"] = payload["turn_id"]
         if runtime.is_tool_call_hook(subkind):
             summary["tool_hint"] = runtime.tool_hint(
                 (payload or {}).get("tool_name"), (payload or {}).get("tool_input")
@@ -1211,6 +1230,22 @@ class Store:
             "advisor": summary.get("advisor"),
         }
 
+    def response_record(self, response_id: str) -> dict | None:
+        """Resolve an incremental request via the indexed summary, then read ONE payload.
+
+        Older databases first backfill their summaries; subsequent lookups never
+        search or parse the payloads of unrelated round trips.
+        """
+        self._ensure_summaries("e.kind='round_trip'", ())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT e.payload FROM event_summaries s JOIN events e ON e.id=s.event_id "
+                "WHERE json_extract(s.summary, '$.provider')='openai-responses' "
+                "AND json_extract(s.summary, '$.response_id')=? "
+                "ORDER BY s.event_id DESC LIMIT 1", (response_id,),
+            ).fetchone()
+        return json.loads(row["payload"]) if row else None
+
     def get_session_events(self, session_id: str) -> list[dict[str, Any]]:
         """Lightweight summaries (without the payload field) ordered by ts_start."""
         self._ensure_summaries("e.session_id=?", (session_id,))
@@ -1240,7 +1275,7 @@ class Store:
         d["tool_names"] = json.loads(d["tool_names"]) if d["tool_names"] else []
         # Inventory of the context items for the per-round-trip view.
         request = (d["payload"] or {}).get("request") or {} if isinstance(d["payload"], dict) else {}
-        d["artifacts"] = self.runtime.extract_artifacts(request.get("body"))
+        d["artifacts"] = self.runtime.extract_artifacts(request.get("normalized", request.get("body")))
         return d
 
     def get_artifact_content(self, event_id: int, key: str) -> dict[str, Any] | None:
@@ -1260,7 +1295,7 @@ class Store:
         if not isinstance(payload, dict):
             return None
         request = payload.get("request") or {}
-        return self.runtime.extract_artifact_content(request.get("body"), key)
+        return self.runtime.extract_artifact_content(request.get("normalized", request.get("body")), key)
 
     def rehydration_snapshot(self, since_ts: float) -> dict[str, Any]:
         """Minimum data to rehydrate the Correlator at startup: the recently

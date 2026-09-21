@@ -82,11 +82,62 @@ const PRICING: Record<string, Pricing> = {
   kimi: { input: 3, output: 15, cache_read: 0.3, cache_write_5m: 3, cache_write_1h: 3 },
 }
 
+/** OpenAI bills no cache write: cached input is a discounted read, the rest is
+ *  plain input (same convention as glm/kimi for the write tiers). */
+function openai(input: number, cached: number, output: number): Pricing {
+  return { input, output, cache_read: cached, cache_write_5m: input, cache_write_1h: input }
+}
+
+/**
+ * OpenAI standard-tier rates by model id ($/Mtoken: input, cached input,
+ * output), read from developers.openai.com/api/docs/pricing on 2026-09-22.
+ * With a ChatGPT login Codex is not billed per token: as for a Claude
+ * subscription, the figure is the API-equivalent cost, for comparison.
+ *
+ * Matched by the longest id that is the model or a `-` prefix of it, so a dated
+ * snapshot (`gpt-5.4-2026-03-05`) prices like its alias and `gpt-5-mini` does
+ * not price like `gpt-5`. The `-pro` variants are left out (no cached rate,
+ * never used by Codex): they stay `n/a` instead of inheriting the base rate.
+ */
+const OPENAI: Record<string, Pricing> = {
+  'gpt-6-astra': openai(10, 1, 50),
+  'gpt-5.6-sol': openai(4, 0.4, 20),
+  'gpt-5.6-terra': openai(2, 0.2, 12),
+  'gpt-5.6-luna': openai(0.2, 0.02, 1.2),
+  'gpt-5.5': openai(5, 0.5, 30),
+  'gpt-5.4': openai(2.5, 0.25, 15),
+  'gpt-5.4-mini': openai(0.75, 0.075, 4.5),
+  'gpt-5.4-nano': openai(0.2, 0.02, 1.25),
+  'gpt-5.3-codex': openai(1.75, 0.175, 14),
+  'gpt-5.2': openai(1.75, 0.175, 14),
+  'gpt-5.1': openai(1.25, 0.125, 10),
+  'gpt-5.1-codex-mini': openai(0.25, 0.025, 2),
+  'gpt-5': openai(1.25, 0.125, 10),
+  'gpt-5-mini': openai(0.25, 0.025, 2),
+  'gpt-5-nano': openai(0.05, 0.005, 0.4),
+  'gpt-4.1': openai(2, 0.5, 8),
+  'gpt-4.1-mini': openai(0.4, 0.1, 1.6),
+  'gpt-4.1-nano': openai(0.1, 0.025, 0.4),
+  o3: openai(2, 0.5, 8),
+  'o4-mini': openai(1.1, 0.275, 4.4),
+}
+
+function openaiPricing(model: string): Pricing | null {
+  const id = model.toLowerCase().replace(/^.*\//, '')
+  if (/-pro(-|$)/.test(id)) return null
+  let best: string | null = null
+  for (const key of Object.keys(OPENAI)) {
+    if ((id === key || id.startsWith(key + '-')) && (!best || key.length > best.length)) best = key
+  }
+  return best ? OPENAI[best] : null
+}
+
 export function pricingFor(model: string | null | undefined): Pricing | null {
   if (model) {
     for (const [re, pricing] of VERSIONED) {
       if (re.test(model)) return pricing
     }
+    if (modelFamily(model) === 'openai') return openaiPricing(model)
   }
   return PRICING[modelFamily(model)] ?? null
 }

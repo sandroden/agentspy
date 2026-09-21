@@ -145,6 +145,7 @@ export type ArtifactKind =
   | 'file-ref'
   | 'read-file'
   | 'tools'
+  | 'skill'
 export interface ContextArtifact {
   kind: ArtifactKind
   label: string

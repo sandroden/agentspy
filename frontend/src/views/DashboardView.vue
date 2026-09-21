@@ -287,7 +287,7 @@ function scrollToSubagents() {
             <p class="panel-sub">
               How many tokens travel on each call. The solid line is the featured session (dashed =
               a sub-agent it spawned); the green markers are round trips opened by one
-              of your prompts. The red line is the featured model's context window (200k or 1M).
+              of your prompts. The red line marks the model's context window when its size is known.
               An amber × is a call the API rejected (e.g. 529 overloaded): it carries no usage, so
               it sits at the last known context instead of reading as a drop to zero.
             </p>

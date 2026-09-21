@@ -8,6 +8,11 @@
  */
 
 const EXACT: Record<string, string> = {
+  exec_command: '💻',
+  write_stdin: '💻',
+  apply_patch: '✏️',
+  spawn_agent: '🤖',
+  send_input: '🤖',
   Read: '📄',
   Write: '✏️',
   Edit: '✏️',
@@ -27,7 +32,7 @@ const EXACT: Record<string, string> = {
 
 export function toolIcon(name: string): string {
   if (name.startsWith('mcp__')) return '🔌'
-  return EXACT[name] ?? '🔧'
+  return EXACT[name] ?? EXACT[name.split('.').at(-1) ?? ''] ?? '🔧'
 }
 
 /**

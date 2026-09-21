@@ -208,7 +208,7 @@ function isPrimitive(v: unknown): boolean {
 
 // -- request -----------------------------------------------------------------
 
-const requestBody = computed<AnyRecord>(() => asRecord(payload.value.request).body)
+const requestBody = computed<AnyRecord>(() => (asRecord(payload.value.request).normalized ?? asRecord(payload.value.request).body ?? {}))
 
 const systemBlocks = computed<{ text: string }[]>(() => {
   const s = requestBody.value.system
@@ -279,7 +279,8 @@ const previousDetail = computed<EventDetail | null>(() =>
 )
 
 function reqBodyOf(d: EventDetail | null): AnyRecord {
-  return asRecord(asRecord(d?.payload).request).body ?? {}
+  const request = asRecord(asRecord(d?.payload).request)
+  return request.normalized ?? request.body ?? {}
 }
 
 function analysisOf(d: EventDetail | null): AnyRecord {
@@ -576,7 +577,13 @@ async function copyJson() {
 
         <!-- REQUEST (round_trip only) -->
         <section v-else-if="activeTab === 'request'" class="tab-request">
-          <div class="section-title">System (request field)</div>
+          <p v-if="requestBody.context_status === 'partial'" class="placeholder">
+            Partial context: a referenced response or server-side conversation was not captured.
+          </p>
+          <p v-else-if="requestBody.context_status === 'reconstructed'" class="placeholder">
+            Context reconstructed from captured responses. JSON shows the original incremental request.
+          </p>
+          <div class="section-title">Instructions</div>
           <p v-if="systemBlocks.length === 0" class="placeholder">no system prompt</p>
           <Collapsible
             v-for="(b, i) in systemBlocks"

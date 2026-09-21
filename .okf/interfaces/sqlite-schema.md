@@ -4,7 +4,7 @@ title: SQLite schema (agentspy.db)
 description: Three tables — sessions, events (full JSON payloads, indexed columns) and event_summaries (what the lists read instead of the payload).
 resource: server/agentspy_server/store.py
 tags: [database, sqlite, schema]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-09-25T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-02T00:00:00Z }
 ---
 
 SQLite in WAL mode, a single shared connection with `threading.Lock`;
@@ -14,7 +14,7 @@ loop. Path from the `AGENTSPY_DB` env.
 # Schema
 
 ```sql
-sessions(id TEXT PK,            -- Claude Code session_id or synthetic syn-<fp>
+sessions(id TEXT PK,            -- native session/thread ID or synthetic syn-<fp>
          tag TEXT, title TEXT, model TEXT,
          parent_session_id TEXT, agent_id TEXT,   -- for subagents
          started_at REAL, ended_at REAL, live INTEGER,
@@ -50,8 +50,9 @@ of light fields per event; deriving them used to mean `SELECT *` +
 session of 277 round trips (637 MB of payloads; one emoji widens a Python
 `str` to 4 bytes per character) that was 2.4 GB per read, N concurrent
 reads = N copies: the process reached ~10 GB. The payload is now opened
-once, when the event is summarized, and afterwards only on a click
-(`get_event`, `get_artifact_content`).
+once, when the event is summarized, and afterwards on a click
+(`get_event`, `get_artifact_content`), or for the single Responses predecessor
+needed by incremental ingest (see below).
 
 - `build_summary(kind, subkind, payload, runtime)` is the ONLY place where
   the fields are derived: `snippet`; for round trips `tool_uses`,
@@ -274,3 +275,28 @@ summary and nothing is orphaned.
 - `delete_sessions` also removes the summaries of the deleted events.
 
 The DB and the logs stay outside the repository.
+
+# Responses context lookup
+
+Codex keeps its original request and response in `payload`, plus a
+`request.normalized` display view. `build_summary` uses that view for snippets
+and artifact inventories. The summary gains native `turn_id` for round
+trips/hooks, native-identity fingerprints, and `provider` / `response_id` for
+captured Responses records — without a `SUMMARY_VERSION` bump: no Anthropic
+record has those fields (596 of 600 sampled summaries of the live DB rebuilt
+byte-identical, the rest differing only by the older advisor migration), and
+Codex records live in a DB of their own. Use the matching runtime/provider for
+that DB.
+
+`idx_summaries_response` indexes the provider and response ID JSON fields in
+`event_summaries`, followed by descending event ID. `response_record(id)`
+resolves the newest matching Responses record through that index, then reads
+only its payload. This is an intentional ingest-side exception to the
+click-only read path: an incremental `previous_response_id` needs its captured
+predecessor, including after a restart. It never searches JSON inside unrelated
+payloads. Deleted events lose their summaries through the existing explicit
+cleanup, so their lookup entries disappear too.
+
+The reconstructed full context is still persisted per round trip: this reduces
+read amplification, not the accumulated size of captured histories. See the
+[Codex runbook](/runbooks/codex.md).

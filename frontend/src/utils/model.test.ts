@@ -2,6 +2,12 @@ import { describe, it, expect } from 'vitest'
 import { modelFamily, modelColor, abbreviateModel } from './model'
 
 describe('modelFamily', () => {
+  it('recognizes OpenAI model names without borrowing Claude defaults', () => {
+    for (const model of ['gpt-5.4', 'openai/gpt-5.4', 'o3', 'o4-mini', 'codex-mini-latest']) {
+      expect(modelFamily(model)).toBe('openai')
+      expect(modelColor(model)).toBe('#34d399')
+    }
+  })
   it('recognizes the known families', () => {
     expect(modelFamily('claude-opus-4-8')).toBe('opus')
     expect(modelFamily('claude-sonnet-5')).toBe('sonnet')
@@ -23,7 +29,7 @@ describe('modelFamily', () => {
   it('falls back to unknown for null and unrecognized strings', () => {
     expect(modelFamily(null)).toBe('unknown')
     expect(modelFamily(undefined)).toBe('unknown')
-    expect(modelFamily('gpt-4o')).toBe('unknown')
+    expect(modelFamily('unrecognized')).toBe('unknown')
     expect(modelFamily('claude-mythos-5')).toBe('unknown')
   })
 })
@@ -42,7 +48,7 @@ describe('modelColor', () => {
   })
 
   it('unknown families fall back to the global accent token', () => {
-    expect(modelColor('gpt-4o')).toBe('var(--accent)')
+    expect(modelColor('unrecognized')).toBe('var(--accent)')
     expect(modelColor(null)).toBe('var(--accent)')
   })
 })

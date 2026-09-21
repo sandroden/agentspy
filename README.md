@@ -1,7 +1,8 @@
 # agentspy
 
 An educational tool to **spy on and visualize in real time** the communication
-between Claude Code and the Anthropic API: how each request is composed (system
+between coding agents and their model providers (Claude Code/Anthropic and
+Codex/OpenAI Responses): how each request is composed (system
 prompt, tools, messages), what the model replies (usage, cache, thinking, tool
 use), and how subagents and MCP servers work.
 
@@ -56,6 +57,8 @@ For the one-command setup (`install.sh` + the `claude-spy` shell function), see
   shell function, justfile service commands.
 - [providers-and-gateways.md](docs/providers-and-gateways.md) — routing one
   instance per upstream: Anthropic and GLM via OpenRouter, the ToS note.
+- [codex.md](docs/codex.md) — Codex launcher, Responses HTTP/WebSocket capture,
+  optional hooks and known limits.
 - [opencode.md](docs/opencode.md) — spying on opencode: runtime, plugin,
   `baseURL` setup, known limits.
 - [hooks.md](docs/hooks.md) — the hooks channel: setup, what each hook carries,

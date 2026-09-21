@@ -5,10 +5,11 @@ description = "agentspy collector core: transparent proxy, SQLite storage, sessi
 requires-python = ">=3.11"
 dependencies = [
     "starlette>=0.37",
+    "anyio>=4",
     "uvicorn>=0.30",
     "httpx>=0.27",
     # without a websocket library uvicorn refuses the upgrade on /ws (404)
-    "websockets>=12",
+    "websockets>=15",
 ]
 
 [dependency-groups]

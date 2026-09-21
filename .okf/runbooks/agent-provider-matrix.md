@@ -4,8 +4,8 @@ title: Agent × provider matrix — all setup variants
 description: How to route the Claude Code/opencode × Anthropic/GLM-via-OpenRouter combinations through agentspy, what changes in each and what it takes to add new ones.
 tags: [runbook, provider, runtime, openrouter, opencode, glm, kimi, moonshot]
 generated:
-  by: process:okf-migrate
-  at: 2026-07-16T00:00:00Z
+  by: codex/gpt-6
+  at: 2026-09-21T00:00:00Z
 ---
 
 The rule that governs everything (see [adapter layers](/design/adapter-layers.md)):
@@ -32,7 +32,7 @@ the hooks) at its own instance.
 | opencode + Anthropic | `anthropic` | `opencode` | `api.anthropic.com` (default) | metered `ANTHROPIC_API_KEY` (see ToS note) | validated E2E 2026-07-16 |
 | opencode + GLM via OpenRouter | `anthropic` | `opencode` | `https://openrouter.ai/api` | `OPENROUTER_API_KEY` | to validate (combination of the two above) |
 | opencode + Kimi via Moonshot | `anthropic` | `opencode` | `https://api.moonshot.ai/anthropic` | `MOONSHOT_API_KEY` | to validate |
-| codex / OpenAI-format client | to be written | to be written | — | — | prospective |
+| Codex + OpenAI Responses | `openai-responses` | `codex` | `api.openai.com` or `chatgpt.com` | API key or Codex login | local CLI/transport tests |
 
 **ToS note (2026)**: Claude Pro/Max subscriptions work ONLY inside Claude
 Code — OAuth tokens in third-party tools are forbidden by the Anthropic
@@ -136,10 +136,8 @@ from the 8083 instance with no new setup (the family regex covers the
 vendor-prefixed id). For the launch functions and the opencode provider block
 see [`docs/providers-and-gateways.md`](../../docs/providers-and-gateways.md).
 
-# 6. codex / OpenAI-format client (prospective)
+# 6. Codex / OpenAI Responses
 
-Here the wire format changes: it needs a new `ProviderAdapter` (a parser
-for the Responses/Chat Completions API stream, normalizing blocks and
-usage into the neutral model) plus an `AgentRuntime` for the client. It is
-the "big" work described in [adapter layers](/design/adapter-layers.md);
-none of the variants above require it.
+Implemented with a dedicated provider and runtime. See the
+[Codex runbook](/runbooks/codex.md) and `docs/codex.md` for setup and limits.
+Chat Completions is a different wire protocol and remains unsupported.

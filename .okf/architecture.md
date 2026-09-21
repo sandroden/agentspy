@@ -4,8 +4,11 @@ title: agentspy architecture
 description: Single Starlette process acting as transparent proxy, collector and UI server, with three composable observation channels.
 tags: [architecture, proxy, collector]
 generated:
-  by: process:okf-migrate
-  at: 2026-07-07T00:00:00Z
+  by: codex/gpt-6
+  at: 2026-09-21T00:00:00Z
+sources:
+  - resource: "README.md"
+  - resource: "scope:original PLAN.md (removed; historical design)"
 ---
 
 agentspy is an educational tool to spy on and visualize, in real time,
@@ -61,8 +64,6 @@ assigns traffic to sessions/turns/subagents, and end up in the
 - **Session**: a Claude Code conversation; subagents are child sessions
   (`parent_session_id`) with tokens aggregated into the parent.
 
-# Citations
+# Codex support
 
-[1] Repository `README.md` — overview and quickstart.
-[2] Original project plan (PLAN.md, removed 2026-07-25 — decisions kept
-here) — work plan and decisions.
+Codex support uses a separate OpenAI Responses provider and Codex runtime. HTTP/SSE and model WebSockets feed the same collector, store and UI. See the [Codex runbook](/runbooks/codex.md).

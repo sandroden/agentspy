@@ -49,6 +49,13 @@ class ProviderAdapter(ABC):
     # ``advisor_summary``): lets the store prefilter stored payloads without
     # parsing them. Empty = the provider has no such tool.
     advisor_hint: str = ""
+    def normalize_request(self, body: dict) -> dict:
+        """Display/correlation view; the original wire body is retained separately."""
+        return body
+
+    def prepare_record(self, record: dict, lookup) -> None:
+        """Add interpreted data before correlation; implementations may resolve predecessors."""
+        return None
 
     @abstractmethod
     def is_model_call(self, path: str, body: dict | None) -> bool:
@@ -62,6 +69,9 @@ class ProviderAdapter(ABC):
     @abstractmethod
     def analyze_request(self, body: dict) -> dict:
         """Educational summary of the request: model, system, tools, messages."""
+
+    def is_streaming_response(self, path: str, body: dict | None, status: int, content_type: str) -> bool:
+        return "text/event-stream" in content_type.lower()
 
     @abstractmethod
     def stream_collector(self) -> StreamCollector:

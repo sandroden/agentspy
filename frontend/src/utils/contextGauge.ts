@@ -1,3 +1,5 @@
+import { modelFamily } from './model'
+
 /**
  * Replica of the statusline's criterion (~/.claude/scripts/thx-statusline.sh):
  * the bar has 12 blocks but the fill is NOT linear with respect to the
@@ -37,7 +39,8 @@ export const ZONE_NAMES = ['green', 'amber', 'yellow', 'red'] as const
  * Kimi K2 (256k; Kimi K3 is 1M, covered by the default). The "[1m]" marker
  * Claude Code appends to some ids always forces 1M.
  */
-export function contextSizeFor(model: string | null | undefined): number {
+export function contextSizeFor(model: string | null | undefined): number | null {
+  if (modelFamily(model) === 'openai') return null
   if (!model) return 1_000_000
   if (model.includes('[1m]')) return 1_000_000
 

@@ -308,6 +308,7 @@ def test_redact_headers_never_leaks_secrets():
     assert redacted["x-api-key"] == "<redacted>"
     assert redacted["authorization"] == "<redacted>"
     assert redacted["cookie"] == "<redacted>"
+    assert redact_headers({"ChatGPT-Account-Id": "acct-1"})["ChatGPT-Account-Id"] == "<redacted>"
     assert redacted["user-agent"] == "curl"
 
 

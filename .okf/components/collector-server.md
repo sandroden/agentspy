@@ -82,3 +82,12 @@ Dev: `pytest`, `pytest-asyncio` (asyncio_mode=auto).
 ```bash
 cd server && uv run pytest    # 40+ tests: store, proxy, api, correlate
 ```
+
+# Codex support
+
+The openai-responses provider supports HTTP/SSE plus a Responses WebSocket relay separate from UI /ws. Completed and interrupted captures survive stream cancellation. Predecessor lookup in SQLite supports incremental context reconstruction after restart. See the [Codex runbook](/runbooks/codex.md).
+
+Responses incremental ingestion additionally reads one indexed predecessor
+payload through `Store.response_record`; it does not scan round-trip payloads.
+The summary keeps the native turn identity for lightweight rehydration (new
+fields on Codex records only, no `SUMMARY_VERSION` bump).

@@ -12,10 +12,12 @@ import os
 from .base import AgentRuntime
 from .claude_code import ClaudeCodeRuntime
 from .opencode import OpencodeRuntime
+from .codex import CodexRuntime
 
 RUNTIMES: dict[str, type[AgentRuntime]] = {
     "claude-code": ClaudeCodeRuntime,
     "opencode": OpencodeRuntime,
+    "codex": CodexRuntime,
 }
 
 

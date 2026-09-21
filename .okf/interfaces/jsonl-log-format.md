@@ -5,8 +5,8 @@ description: One JSON record per line for each round trip, captured back then by
 resource: logs/
 tags: [jsonl, log, data-format]
 generated:
-  by: process:okf-migrate
-  at: 2026-07-07T00:00:00Z
+  by: codex/gpt-6
+  at: 2026-09-21T00:00:00Z
 ---
 
 Produced back then by the standalone prototype `agentspy_proxy.py`
@@ -30,3 +30,7 @@ fixtures for the collector tests.
   - `type:"json"` — non-stream responses (400/401, count_tokens);
   - `type:"raw"` — HEAD/404.
 - With `AGENTSPY_SAVE_RAW=1` it also includes `raw_events` (raw SSE).
+
+# Codex support
+
+OpenAI Responses records keep raw request.body and add request.normalized and request.context_analysis. Response.body retains Responses output/usage; response.message maps to display content blocks. WebSocket generations use method WS, transport websocket, status 101. See the [Codex runbook](/runbooks/codex.md).

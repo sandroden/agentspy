@@ -49,6 +49,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
+from .request_view import request_view
 from .runtimes import AgentRuntime, get_runtime
 
 
@@ -111,7 +112,7 @@ def fingerprint_inputs(record: dict, session_id_header: str):
 
     ``session_id_header`` is the name of the header with which the agent runtime
     marks the session (runtime knowledge, not correlation knowledge)."""
-    body = (record.get("request") or {}).get("body") or {}
+    body = request_view(record)
     messages = body.get("messages") or []
     system = body.get("system")
     first_user = next((m for m in messages if isinstance(m, dict) and m.get("role") == "user"), None)
@@ -154,6 +155,7 @@ class SessionState:
     parent_session_id: str | None = None
     has_hooks: bool = False
     fingerprints: set = field(default_factory=set)
+    turn_ids: dict[str, int] = field(default_factory=dict)
 
 
 class Correlator:
@@ -250,6 +252,9 @@ class Correlator:
             if isinstance(ti, int):
                 st.turn_index = max(st.turn_index, ti)
             summary = e.get("summary") or {}
+            native_turn = summary.get("turn_id")
+            if native_turn and isinstance(ti, int):
+                st.turn_ids[native_turn] = ti
             if e.get("kind") == "hook":
                 st.has_hooks = True
                 if e.get("subkind") == self.runtime.hook_user_prompt:
@@ -309,8 +314,13 @@ class Correlator:
 
         fp = fingerprint(system, first_user, session_key) if first_user is not None else None
 
-        session_id = self.fingerprint_to_session.get(fp) if fp else None
-        is_new_session = False
+        identity = self.runtime.request_identity(record) or {}
+        direct_id = identity.get("session_id")
+        if direct_id:
+            fp = fingerprint(None, None, direct_id)
+            self.fingerprint_to_session[fp] = direct_id
+        session_id = direct_id or (self.fingerprint_to_session.get(fp) if fp else None)
+        is_new_session = bool(direct_id and direct_id not in self.session_state)
 
         # Compaction call: a step of the MAIN line (its input is the main
         # history, its output opens the next main-line request), but sent with
@@ -369,6 +379,8 @@ class Correlator:
                     is_new_session = False
 
         state = self._state(session_id)
+        if identity.get("parent_session_id"):
+            state.parent_session_id = identity["parent_session_id"]
         if fp:
             state.fingerprints.add(fp)
         if tag:
@@ -391,7 +403,13 @@ class Correlator:
         # heuristic turns; never for a compaction — the summary instruction is
         # not something the user typed
         is_new_turn = False
-        if not state.has_hooks and not compaction:
+        native_turn = identity.get("turn_id")
+        if native_turn:
+            if native_turn not in state.turn_ids:
+                state.turn_index += 1
+                state.turn_ids[native_turn] = state.turn_index
+                is_new_turn = True
+        if not native_turn and not state.has_hooks and not compaction:
             last_message = self.runtime.last_user_message(messages) if messages else None
             if last_message is not None:
                 content = last_message.get("content")
@@ -414,7 +432,8 @@ class Correlator:
 
         return {
             "session_id": session_id,
-            "turn_index": state.turn_index,
+            "service_kind": identity.get("service_kind"),
+            "turn_index": state.turn_ids.get(native_turn, state.turn_index),
             "agent_id": state.agent_id,
             "parent_session_id": state.parent_session_id,
             "is_new_session": is_new_session,
@@ -451,7 +470,7 @@ class Correlator:
         child_session = None
         target_id, target = session_id, state
         if agent_id and session_id:
-            child_id = f"sub-{agent_id}"
+            child_id = self.runtime.child_session_id(agent_id)
             # A Start/Stop must not BRING a child session into existence, only
             # mark the parent. Not every agent_id seen by the hooks becomes a
             # session with content: the CLI's own subagents (suggestions) send
@@ -462,7 +481,7 @@ class Correlator:
             # able to close it, and its identity came from its own traffic or
             # from a working hook, not from this marker.
             marker_only = self.runtime.is_subagent_hook(hook_name)
-            if not marker_only or child_id in self.session_state:
+            if not marker_only or child_id in self.session_state or self.runtime.native_child_sessions:
                 child = self._state(child_id)
                 child.has_hooks = True
                 child.agent_id = agent_id
@@ -492,13 +511,17 @@ class Correlator:
                 self.fingerprint_to_session[fp] = target_id
                 target.fingerprints.add(fp)
 
-        elif hook_name == self.runtime.hook_user_prompt and state is not None:
-            state.turn_index += 1
+        elif hook_name == self.runtime.hook_user_prompt and target is not None:
+            native_turn = payload.get("turn_id") if self.runtime.native_child_sessions else None
+            if native_turn not in target.turn_ids:
+                target.turn_index += 1
+                if native_turn:
+                    target.turn_ids[native_turn] = target.turn_index
             prompt = payload.get("prompt")
             if isinstance(prompt, str):
-                state.last_user_text = prompt
-                if session_id:
-                    self._remember_prompt(prompt, session_id)
+                target.last_user_text = prompt
+                if target_id:
+                    self._remember_prompt(prompt, target_id)
             is_new_turn = True
 
         return {

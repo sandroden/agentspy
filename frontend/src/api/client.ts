@@ -124,7 +124,7 @@ function extractSnippet(kind: string, subkind: string | null, payload: unknown):
         if (block?.type === 'text' && block.text) return String(block.text).slice(0, 160)
         if (block?.type === 'tool_use') return `tool_use: ${block.name}`
       }
-      const messages = p.request?.body?.messages ?? []
+      const messages = (p.request?.normalized ?? p.request?.body)?.messages ?? []
       if (messages.length) {
         const content = messages[messages.length - 1]?.content
         if (typeof content === 'string') return content.slice(0, 160)
@@ -154,7 +154,7 @@ function extractInputSnippet(kind: string, payload: unknown): string {
   if (!payload || typeof payload !== 'object' || kind !== 'round_trip') return ''
   const p = payload as Record<string, any>
   try {
-    for (const message of p.request?.body?.messages ?? []) {
+    for (const message of (p.request?.normalized ?? p.request?.body)?.messages ?? []) {
       if (message?.role !== 'user') continue
       const content = message.content
       if (typeof content === 'string') return content.trim().slice(0, 160)

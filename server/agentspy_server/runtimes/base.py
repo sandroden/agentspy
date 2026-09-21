@@ -35,6 +35,15 @@ class AgentRuntime(ABC):
 
     name: str = "?"
 
+    native_child_sessions = False
+
+    def child_session_id(self, agent_id: str) -> str:
+        return f"sub-{agent_id}"
+
+    def request_identity(self, record: dict) -> dict | None:
+        """Authoritative thread/turn ids when the runtime supplies them."""
+        return None
+
     # -- vocabulary (declared by subclasses) ------------------------------
     # Header with which the runtime marks EVERY request with the session id.
     session_id_header: str = ""

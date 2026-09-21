@@ -1,6 +1,6 @@
 /** Utility to recognize the model family and assign it a color. */
 
-export type ModelFamily = 'opus' | 'sonnet' | 'haiku' | 'fable' | 'glm' | 'kimi' | 'unknown'
+export type ModelFamily = 'opus' | 'sonnet' | 'haiku' | 'fable' | 'glm' | 'kimi' | 'openai' | 'unknown'
 
 /**
  * Extracts the family ("opus", "sonnet"...) from a model string. Besides the
@@ -11,6 +11,7 @@ export type ModelFamily = 'opus' | 'sonnet' | 'haiku' | 'fable' | 'glm' | 'kimi'
  */
 export function modelFamily(model: string | null | undefined): ModelFamily {
   if (!model) return 'unknown'
+  if (/(^|\/)(gpt-|o[134](?:-|$)|codex-)/i.test(model)) return 'openai'
   const m = model.match(/claude-([a-z]+)/i)
   const family = m?.[1]?.toLowerCase()
   if (family === 'opus' || family === 'sonnet' || family === 'haiku' || family === 'fable') {
@@ -29,6 +30,8 @@ export function modelFamily(model: string | null | undefined): ModelFamily {
  */
 export function modelColor(model: string | null | undefined): string {
   switch (modelFamily(model)) {
+    case 'openai':
+      return '#34d399'
     case 'opus':
       return '#a78bfa'
     case 'sonnet':

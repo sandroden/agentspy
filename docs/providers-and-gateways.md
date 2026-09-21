@@ -195,3 +195,9 @@ the GLM models. See [opencode](opencode.md).
   — the internal runbook with all variants, including future prospects.
 - [`.okf/design/adapter-layers.md`](../.okf/design/adapter-layers.md) — the
   provider/runtime adapter design.
+
+## Codex / OpenAI Responses
+
+Select `AGENTSPY_PROVIDER=openai-responses` and `AGENTSPY_RUNTIME=codex` in a
+dedicated instance. See [Codex setup](codex.md) for API-key and ChatGPT paths,
+launcher, hooks and transport coverage. This does not add Chat Completions.
