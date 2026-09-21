@@ -3,7 +3,7 @@ type: Design Note
 title: Token accounting and cost estimation
 description: Real usage from the API response for the totals; char/4 estimate for the per-component breakdown; educational pricing per model family and per cache TTL.
 tags: [token, usage, costs, cache]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-09-25T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-02T00:00:00Z }
 ---
 
 Two levels of precision, deliberate:
@@ -67,8 +67,11 @@ folded into `input_tokens`:
 - *cost*: `advisorCost()` prices the advisor's input at the **full input
   rate of the advisor's own model** (no cache; a cache read would be
   priced as such should it ever appear), its output at the output rate;
-  an unknown or missing model falls back like `pricingFor` (the session's
-  model, then the opus tier). It is kept out of `estimateCost(usage)`:
+  a missing model may use the session model, while unknown rates remain
+  unavailable (`null`, displayed as `n/a`), including in combined totals
+  (`sumCosts`): `pricingFor` no longer falls back to the opus tier, a price
+  that looks real is worse than none. An empty usage costs $0 whatever the
+  model. It is kept out of `estimateCost(usage)`:
   `seriesCost()` / `sessionCost()` add the two, and the cost card shows
   "of which 🧭 advisor $N". For sessions the server sums the records apart
   (`advisor` / `advisor_incl_children`, one entry per advisor model — see

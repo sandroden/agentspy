@@ -20,7 +20,7 @@ import type { Session, StatsItem, Usage } from '../types'
 import { cacheWriteTiers } from '../utils/cache'
 import { formatTokens } from '../utils/format'
 import { statsForEvent, statsUpTo } from '../utils/playhead'
-import { formatCost, seriesAdvisorCost, seriesCost, sessionCost } from '../utils/pricing'
+import { formatCost, seriesAdvisorCost, seriesCost, sessionCost, sumCosts } from '../utils/pricing'
 import {
   advisorTokens,
   aggregateUsage,
@@ -87,7 +87,7 @@ const totalConsumedInclSub = computed(
 
 /** Sub-agent cost, each priced with its own model's rates. */
 const subagentCost = computed(() =>
-  props.subagents.reduce((sum, s) => sum + sessionCost(s, props.model), 0),
+  sumCosts(...props.subagents.map((s) => sessionCost(s, props.model))),
 )
 
 const featuredUsage = computed<Usage>(() => aggregateUsage(stats.value))
@@ -228,7 +228,7 @@ const cacheTtlMix = computed(() => {
            cut by the player -->
       <div class="card card--total">
         <span class="label"><span class="ic">💰</span>total cost (incl. sub-agents)</span>
-        <span class="value">{{ formatCost(costAll + subagentCost) }}</span>
+        <span class="value">{{ formatCost(sumCosts(costAll, subagentCost)) }}</span>
       </div>
     </template>
   </div>

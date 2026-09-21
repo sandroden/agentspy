@@ -13,7 +13,7 @@ import type { EventDetail } from '../../types'
 import { advisorPassTokens, advisorResult, splitAdvisorResponse, usageIterations } from '../../utils/advisor'
 import { formatTokens } from '../../utils/format'
 import { abbreviateModel } from '../../utils/model'
-import { advisorCost, estimateCost, formatCost } from '../../utils/pricing'
+import { advisorCost, estimateCost, formatCost, sumCosts } from '../../utils/pricing'
 import ContentBlock from './ContentBlock.vue'
 import UsageDonut from './UsageDonut.vue'
 
@@ -35,7 +35,7 @@ const exchanges = computed(() =>
 const cost = computed(() => {
   if (!pass.value) return null
   const advisor = advisorCost(pass.value, props.detail.model)
-  return { advisor, total: estimateCost(props.detail.usage, props.detail.model) + advisor }
+  return { advisor, total: sumCosts(estimateCost(props.detail.usage, props.detail.model), advisor) }
 })
 
 /** Size of what was forwarded: the same figures the ↑ Request tab is built on. */

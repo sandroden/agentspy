@@ -9,7 +9,7 @@ import { fetchEventDetail } from '../api/client'
 import type { EventDetail, EventSummary } from '../types'
 import { advisorPassTokens, usageIterations } from '../utils/advisor'
 import { usageDonut } from '../utils/donut'
-import { advisorCost, estimateCost, formatCost } from '../utils/pricing'
+import { advisorCost, estimateCost, formatCost, sumCosts } from '../utils/pricing'
 import { cacheWriteTiers } from '../utils/cache'
 import { formatDuration, formatTime, formatTokens } from '../utils/format'
 import { abbreviateModel } from '../utils/model'
@@ -142,7 +142,7 @@ const iterations = computed(() =>
 const passCosts = computed(() => {
   const advisor = advisorCost(advisorPass.value, detail.value?.model)
   const main = mainPass.value ? estimateCost(mainPass.value, detail.value?.model) : 0
-  return { advisor, total: main + advisor }
+  return { advisor, total: sumCosts(main, advisor) }
 })
 
 /**

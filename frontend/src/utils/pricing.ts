@@ -82,15 +82,13 @@ const PRICING: Record<string, Pricing> = {
   kimi: { input: 3, output: 15, cache_read: 0.3, cache_write_5m: 3, cache_write_1h: 3 },
 }
 
-const DEFAULT_PRICING: Pricing = PRICING.opus
-
-export function pricingFor(model: string | null | undefined): Pricing {
+export function pricingFor(model: string | null | undefined): Pricing | null {
   if (model) {
     for (const [re, pricing] of VERSIONED) {
       if (re.test(model)) return pricing
     }
   }
-  return PRICING[modelFamily(model)] ?? DEFAULT_PRICING
+  return PRICING[modelFamily(model)] ?? null
 }
 
 /**
@@ -110,8 +108,11 @@ export function pricingFor(model: string | null | undefined): Pricing {
  * in `usage` at all and is far too big to ignore — see `advisorCost`. Use
  * `seriesCost` / `sessionCost` for a total: they add the two.
  */
-export function estimateCost(usage: Usage, model: string | null | undefined): number {
+export function estimateCost(usage: Usage, model: string | null | undefined): number | null {
   const p = pricingFor(model)
+  // Nothing to price costs nothing, whatever the rates: a session that has not
+  // made a round trip yet (no model either) is $0, not n/a.
+  if (!p) return Object.values(usage).some((v) => typeof v === 'number' && v > 0) ? null : 0
   const tiers = cacheWriteTiers(usage)
   const microDollars =
     usage.input_tokens * p.input +
@@ -130,37 +131,46 @@ export function estimateCost(usage: Usage, model: string | null | undefined): nu
  * conversation as plain input — uncached, so at the full input price (cache
  * read 0 in every capture; priced as a cache read should it ever appear) — and
  * writes its advice as output. Priced at the ADVISOR's model, which need not be
- * the session's; an unknown or missing model falls back like `pricingFor` does.
+ * the session's; missing identities may use the fallback, unknown rates stay unavailable.
  * Kept apart from `estimateCost`: these tokens are not in any Usage.
  */
 export function advisorCost(
   a: AdvisorTotals | null | undefined,
   fallbackModel?: string | null,
-): number {
+): number | null {
   if (!a) return 0
   const p = pricingFor(a.model ?? fallbackModel)
+  if (!p) return null
   return (a.input_tokens * p.input + a.cache_read_tokens * p.cache_read + a.output_tokens * p.output) / 1_000_000
 }
 
 /** The advisor's share of `seriesCost`, for the "of which advisor" lines. */
-export function seriesAdvisorCost(list: StatsItem[], model: string | null | undefined): number {
-  return list.reduce((sum, s) => sum + advisorCost(s.advisor, s.model ?? model), 0)
+export function seriesAdvisorCost(list: StatsItem[], model: string | null | undefined): number | null {
+  return sumCosts(...list.map((s) => advisorCost(s.advisor, s.model ?? model)))
 }
 
 /** Estimated cost of a series of round trips: their usage at the session's
  *  rates, plus the advisor calls made inside them at the advisor's. */
-export function seriesCost(list: StatsItem[], model: string | null | undefined): number {
-  return estimateCost(aggregateUsage(list), model) + seriesAdvisorCost(list, model)
+export function seriesCost(list: StatsItem[], model: string | null | undefined): number | null {
+  return sumCosts(estimateCost(aggregateUsage(list), model), seriesAdvisorCost(list, model))
 }
 
 /** Estimated cost of a session aggregate (own usage + own advisor calls). */
-export function sessionCost(s: Session, fallbackModel?: string | null): number {
+export function sessionCost(s: Session, fallbackModel?: string | null): number | null {
   const model = s.model ?? fallbackModel
-  return (s.advisor ?? []).reduce((sum, a) => sum + advisorCost(a, model), estimateCost(s.usage, model))
+  return sumCosts(estimateCost(s.usage, model), ...(s.advisor ?? []).map((a) => advisorCost(a, model)))
+}
+
+/** Unknown rates must propagate through totals instead of looking free. */
+export function sumCosts(...costs: (number | null)[]): number | null {
+  if (costs.some((cost) => cost == null)) return null
+  return costs.reduce<number>((sum, cost) => sum + cost!, 0)
 }
 
 /** Formats a cost in dollars with precision suited to its scale. */
-export function formatCost(dollars: number): string {
+export function formatCost(dollars: number | null): string {
+  if (dollars == null) return 'n/a'
+
   if (dollars <= 0) return '$0'
   if (dollars < 0.01) return `$${dollars.toFixed(4)}`
   if (dollars < 1) return `$${dollars.toFixed(3)}`
