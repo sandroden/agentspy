@@ -63,6 +63,80 @@ same reason it comes **before** `suggestions` and `title` in
 `service_label`: their markers are searched in the whole history, which a
 compaction call carries in full.
 
+# Calls by data flow: where the advisor sits
+
+What separates service traffic from the conversation is not who makes the
+call but where its data comes from and goes to:
+
+| kind | input | output | where it shows |
+|---|---|---|---|
+| ordinary round trip | the main context | appended to the main context | the session's line |
+| service traffic (rows above) | a prompt of the CLI's own | consumed by the CLI | a synthetic child session |
+| sub-agent | a task written by the parent | one `tool_result` in the parent | a child session |
+| **compaction call** | the WHOLE main context | **replaces** the main context | the session's line, `subkind='compaction'` |
+| **advisor call** | the WHOLE main context | **re-enters** the main context as a block | **inside** a round trip of the line |
+
+The advisor is of the compaction's family — whole context in, result back
+into the context — but it is not even a request of its own: it is a
+**server-side tool** (`tools` entry
+`{"type": "advisor_20260301", "name": "advisor", "model": …}`) that the API
+runs inside the round trip that called it. Measured on the live DB
+(2026-09-21, 22 of 1346 round trips, 16 on top-level sessions and 6 on
+sub-agents / synthetic sessions):
+
+- the response carries `server_tool_use` (name `advisor`, **input `{}`** —
+  there is no question, the whole transcript is forwarded) followed by
+  `advisor_tool_result`, whose `content` (an object, in some payloads a
+  JSON string) is `advisor_result` with a readable `text`, or
+  `advisor_redacted_result` with an `encrypted_content` blob (see "The
+  advice may come back encrypted" below);
+- the blocks of the same response BEFORE the call are the last thing the
+  advisor finds in the transcript — the de-facto question: in 15 of the 22
+  Claude writes nothing readable first (no block, or only an empty
+  `thinking`), in the others a sentence like "Ho la mappa completa. Chiedo
+  un parere prima di fissare l'approccio."; the blocks AFTER the result
+  (text, `tool_use`) show what Claude did with the advice;
+- `usage.iterations` reads `message → advisor_message → message`, where
+  every other round trip has a single `message`; the advisor iteration
+  names its `model` and reads the context **uncached**
+  (`cache_read_input_tokens` = 0 in all 22; e.g. 97,763 and 285,460 input
+  tokens);
+- no hook fires and Claude Code sends no `tool_result`: nothing but the
+  payload shows it.
+
+## The advice may come back encrypted
+
+Measured on the same 22 round trips:
+
+| advisor model | CLI | result | round trips |
+|---|---|---|---|
+| `claude-opus-4-8` | claude-cli/2.1.199 | `advisor_result`, plain text | 5 |
+| `claude-opus-5` | claude-cli/2.1.219 | `advisor_redacted_result` | 14 |
+| `claude-fable-5-1` (tool entry with `defer_loading: true`) | claude-cli/2.1.278 | `advisor_redacted_result` | 3 |
+
+It is the **API** that returns the advisor's text as an opaque
+`encrypted_content` blob — not agentspy, and nothing else in the round
+trip is encrypted. Claude Code cannot read it either: it sends the block
+back unchanged in the following requests, where only the model can read
+it. It is the same family as redacted thinking: in all 22 responses every
+`thinking` block arrives with an empty text and only a signature. What
+decides between clear and encrypted is **not established**: advisor model
+and CLI version are confounded (each model was seen with one CLI version
+only), and the `redact-thinking-2026-02-12` beta header is present in all
+three groups, so it is not that header. The UI says exactly this and no
+more: the sub-card reads "advice not readable — the API returns it
+encrypted, like thinking", the advisor-pass detail carries the full
+explanation and shows what Claude did right after the advice, the only
+readable trace of it.
+
+So there is nothing to correlate: recognition is
+`ProviderAdapter.advisor_summary` ([adapter layers](/design/adapter-layers.md)),
+the record travels in the event summary
+([SQLite schema](/interfaces/sqlite-schema.md)) and its weight is a matter
+of [token accounting](/design/token-accounting.md). The compaction call is
+the one request that drops the advisor tool and its `system` section
+([correlation](/design/correlation.md), rule 6).
+
 # Why the generic label survives
 
 Two kinds are indistinguishable from a real conversation by their system

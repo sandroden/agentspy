@@ -18,9 +18,14 @@
  * compaction call and the round trip the context lands on (see
  * utils/compaction). The compaction call itself is a point of the line — the
  * context it sends is real — drawn hollow and violet to tell it apart.
+ *
+ * A round trip that called the advisor (a second model re-reading the whole
+ * conversation inside the same call, see utils/advisor) gets a thin pink
+ * diamond AROUND its point: the point keeps its height, because the advisor's
+ * tokens are billed but are not context occupancy.
  */
 import { computed, ref } from 'vue'
-import type { Session, StatsItem } from '../../types'
+import type { AdvisorCall, Session, StatsItem } from '../../types'
 import { useElementWidth } from '../../composables/useElementSize'
 import { formatTokens } from '../../utils/format'
 import { contextSizeFor } from '../../utils/contextGauge'
@@ -31,6 +36,7 @@ import {
   lastCompactionCallAfter,
   type Compaction,
 } from '../../utils/compaction'
+import { advisorTooltip } from '../../utils/advisor'
 
 interface Series {
   session: Session
@@ -125,6 +131,8 @@ interface Point {
   failed: boolean
   /** the call that summarizes the conversation: hollow violet point. */
   compaction: boolean
+  /** the advisor call made inside this round trip: a diamond around the point. */
+  advisor: AdvisorCall | null
 }
 
 interface SeriesView {
@@ -169,6 +177,7 @@ const seriesViews = computed<SeriesView[]>(() => {
         status: item.status,
         failed,
         compaction: isCompactionCall(item),
+        advisor: item.advisor ?? null,
       }
     })
     return {
@@ -268,7 +277,11 @@ const tooltip = ref<{
   /** HTTP status of a failed round trip, null for a normal point. */
   failedStatus: number | null
   compaction: boolean
-}>({ show: false, x: 0, y: 0, title: '', turn: null, tokens: 0, failedStatus: null, compaction: false })
+  /** tooltip line of the advisor call, null when there was none. */
+  advisor: string | null
+}>({
+  show: false, x: 0, y: 0, title: '', turn: null, tokens: 0, failedStatus: null, compaction: false, advisor: null,
+})
 
 function onHover(view: SeriesView, p: Point) {
   tooltip.value = {
@@ -280,6 +293,7 @@ function onHover(view: SeriesView, p: Point) {
     tokens: p.tokens,
     failedStatus: p.failed ? p.status : null,
     compaction: p.compaction,
+    advisor: p.advisor ? advisorTooltip(p.advisor) : null,
   }
 }
 
@@ -401,6 +415,15 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
               @mouseleave="onLeave"
               @click="emit('jump', v.id, p.eventId)"
             />
+            <!-- advisor call inside this round trip: a diamond AROUND the point, which
+                 stays where it is (the advisor's tokens are not context occupancy) -->
+            <path
+              v-if="p.advisor && !p.failed"
+              :transform="`translate(${p.x},${p.y})`"
+              :d="v.featured ? 'M0,-7 L7,0 L0,7 L-7,0 Z' : 'M0,-5 L5,0 L0,5 L-5,0 Z'"
+              :opacity="v.opacity"
+              class="advisor-mark"
+            />
           </template>
         </template>
       </svg>
@@ -427,6 +450,7 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
           <span>last known context {{ formatTokens(tooltip.tokens) }}</span>
         </template>
         <span v-else>{{ formatTokens(tooltip.tokens) }} tokens in context</span>
+        <span v-if="tooltip.advisor" class="tooltip-advisor">{{ tooltip.advisor }}</span>
       </div>
     </template>
   </div>
@@ -552,6 +576,15 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
   stroke-width: 3;
 }
 
+/* advisor call: a thin outline, never in the way of the point's hover/click */
+.advisor-mark {
+  fill: none;
+  stroke: var(--c-advisor);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
 /* failed round trip: amber, not the red of the context-window limit */
 .error-mark path {
   stroke: var(--c-tool);
@@ -596,5 +629,9 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
 
 .tooltip-compaction {
   color: var(--accent);
+}
+
+.tooltip-advisor {
+  color: var(--c-advisor);
 }
 </style>

@@ -292,6 +292,11 @@ function scrollToSubagents() {
               is why the context falls there. The hollow violet point before it is the compaction call itself —
               the whole conversation sent once more, to be summarized.
             </p>
+            <p class="panel-sub">
+              A pink diamond around a point is a round trip that called the advisor: a second model re-read the
+              whole conversation, uncached, inside that same call — tokens that are billed but are not context,
+              so the point stays where it is.
+            </p>
           </div>
           <ContextChart
             v-model:show-others="showOthers"
@@ -392,6 +397,7 @@ function scrollToSubagents() {
   --muted: #9aa4b2;
   --muted-faint: #6b7480;
   --accent: #a78bfa;
+  --c-advisor: #f472b6;
   background-color: #0e1218;
   border: 1px solid #232a36;
   border-radius: 8px;

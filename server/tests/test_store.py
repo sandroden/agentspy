@@ -959,3 +959,182 @@ def test_compaction_migration_is_skipped_by_a_runtime_without_the_notion(tmp_pat
     store = Store(path, runtime=OpencodeRuntime())
     assert _event_row(store, event_id)["session_id"] == "syn-aaa"
     store.close()
+
+
+# -- advisor record --------------------------------------------------------------
+
+
+def _advisor_payload(*, iteration=True):
+    """A round trip whose response ran the server-side advisor. Without the
+    iteration it only MENTIONS it (a tool result quoting the usage JSON)."""
+    iterations = [{"type": "message", "input_tokens": 2, "output_tokens": 26}]
+    if iteration:
+        iterations += [
+            {"type": "advisor_message", "model": "claude-opus-5", "input_tokens": 97763,
+             "cache_read_input_tokens": 0, "output_tokens": 3926},
+            {"type": "message", "input_tokens": 2, "output_tokens": 2278},
+        ]
+    return {
+        "request": {"body": {"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "go"},
+            {"type": "tool_result", "tool_use_id": "t1", "content": {"type": "advisor_message"}},
+        ]}]}},
+        "response": {
+            "message": {"content": [
+                {"type": "server_tool_use", "id": "srv1", "name": "advisor", "input": {}},
+                {"type": "advisor_tool_result", "tool_use_id": "srv1",
+                 "content": {"type": "advisor_redacted_result", "encrypted_content": "Evs"}},
+                {"type": "text", "text": "done"},
+            ]},
+            "usage": {"input_tokens": 2, "output_tokens": 2304, "iterations": iterations},
+        },
+    }
+
+
+_ADVISOR_RECORD = {
+    "model": "claude-opus-5", "calls": 1, "input_tokens": 97763,
+    "cache_read_tokens": 0, "output_tokens": 3926, "result": "redacted", "snippet": "",
+}
+
+
+def test_advisor_record_reaches_the_lists_at_ingest(tmp_path):
+    store = Store(tmp_path / "adv1.db")
+    store.upsert_session("s1", started_at=1.0)
+    with_advisor = store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=1, ts_start=1.0, ts_end=2.0,
+        output_tokens=2304, payload=_advisor_payload(),
+    )
+    store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=1, ts_start=3.0, ts_end=4.0,
+        payload=_advisor_payload(iteration=False),
+    )
+
+    assert [e["advisor"] for e in store.get_session_events("s1")] == [_ADVISOR_RECORD, None]
+    stats = store.get_session_stats("s1")
+    assert [s["advisor"] for s in stats] == [_ADVISOR_RECORD, None]
+    # the columns keep describing the main model: the advisor is NOT folded in
+    assert stats[0]["output_tokens"] == 2304
+    assert store.get_event_summary(with_advisor)["advisor"] == _ADVISOR_RECORD
+    # the key is there only when there was a call: other summaries are unchanged
+    assert ["advisor" in json.loads(s) for _, s in _summaries(store).values()] == [True, False]
+    store.close()
+
+
+def _forget_the_advisor(path):
+    """Brings a DB back to what an older version of the code left: summaries
+    without the record, user_version 0."""
+    conn = sqlite3.connect(path)
+    for event_id, summary in conn.execute("SELECT event_id, summary FROM event_summaries").fetchall():
+        data = json.loads(summary)
+        data.pop("advisor", None)
+        conn.execute(
+            "UPDATE event_summaries SET summary = ? WHERE event_id = ?",
+            (json.dumps(data, ensure_ascii=False), event_id),
+        )
+    conn.execute("PRAGMA user_version = 0")
+    conn.commit()
+    conn.close()
+
+
+def test_advisor_migration_backfills_once(tmp_path):
+    path = tmp_path / "adv2.db"
+    store = Store(path)
+    store.upsert_session("s1", started_at=1.0)
+    store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=1, ts_start=1.0, ts_end=2.0,
+        payload=_advisor_payload(),
+    )
+    # the hint is in the payload, the iteration is not: the recognizer decides
+    store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=1, ts_start=3.0, ts_end=4.0,
+        payload=_advisor_payload(iteration=False),
+    )
+    live = _summaries(store)
+    store.close()
+    _forget_the_advisor(path)
+
+    store = Store(path)  # the migration runs at startup
+    assert [s["advisor"] for s in store.get_session_stats("s1")] == [_ADVISOR_RECORD, None]
+    assert _summaries(store) == live  # identical to the rows summarized live
+    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    store.close()
+
+    # later starts: the level is set, no payload is read again
+    _forget_the_advisor(path)
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+    conn.close()
+    store = Store(path)
+    assert [s["advisor"] for s in store.get_session_stats("s1")] == [None, None]
+    statements: list[str] = []
+    store._conn.set_trace_callback(statements.append)
+    with store._lock:
+        counts = store._migrate_advisor_summaries_locked()
+    store._conn.set_trace_callback(None)
+    assert counts == {"scanned": 0, "hits": 0, "resummarized": 0}
+    assert not any("payload" in sql.lower() for sql in statements)  # summaries only
+    store.close()
+
+
+def test_advisor_migration_rebuilds_the_records_of_an_older_shape(tmp_path):
+    """A DB backfilled before the record had `snippet`: those records are found
+    on the summaries (no payload scan) and rebuilt, whatever the level says."""
+    path = tmp_path / "adv2b.db"
+    store = Store(path)
+    store.upsert_session("s1", started_at=1.0)
+    store.insert_event(
+        session_id="s1", kind="round_trip", ts_start=1.0, ts_end=2.0, payload=_advisor_payload(),
+    )
+    store.insert_event(
+        session_id="s1", kind="round_trip", ts_start=3.0, ts_end=4.0,
+        payload=_advisor_payload(iteration=False),
+    )
+    live = _summaries(store)
+    store.close()
+
+    conn = sqlite3.connect(path)
+    for event_id, summary in conn.execute("SELECT event_id, summary FROM event_summaries").fetchall():
+        data = json.loads(summary)
+        if "advisor" in data:
+            del data["advisor"]["snippet"]
+            conn.execute(
+                "UPDATE event_summaries SET summary = ? WHERE event_id = ?",
+                (json.dumps(data, ensure_ascii=False), event_id),
+            )
+    conn.commit()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    conn.close()
+
+    store = Store(path)
+    assert _summaries(store) == live
+    with store._lock:
+        assert store._migrate_advisor_summaries_locked()["scanned"] == 0  # nothing left
+    store.close()
+
+
+def test_advisor_migration_is_skipped_by_a_provider_without_the_notion(tmp_path):
+    from agentspy_server.providers.anthropic import AnthropicAdapter
+
+    class NoAdvisor(AnthropicAdapter):
+        advisor_hint = ""
+
+    path = tmp_path / "adv3.db"
+    store = Store(path)
+    store.upsert_session("s1", started_at=1.0)
+    store.insert_event(
+        session_id="s1", kind="round_trip", ts_start=1.0, ts_end=2.0, payload=_advisor_payload(),
+    )
+    store.close()
+    _forget_the_advisor(path)
+
+    store = Store(path, provider=NoAdvisor())
+    statements: list[str] = []
+    store._conn.execute("PRAGMA user_version = 0")
+    store._conn.set_trace_callback(statements.append)
+    with store._lock:
+        assert store._migrate_advisor_summaries_locked()["scanned"] == 0
+    store._conn.set_trace_callback(None)
+    assert not any("payload" in sql.lower() for sql in statements)
+    assert store.get_session_stats("s1")[0]["advisor"] is None
+    store.close()

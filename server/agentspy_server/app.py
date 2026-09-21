@@ -198,14 +198,16 @@ def create_app(db_path: str | None = None, upstream: str | None = None) -> Starl
     @asynccontextmanager
     async def lifespan(app: Starlette):
         app.state.runtime = get_runtime()
-        app.state.store = Store(db_path or default_db_path(), runtime=app.state.runtime)
+        app.state.provider = get_provider()
+        app.state.store = Store(
+            db_path or default_db_path(), runtime=app.state.runtime, provider=app.state.provider
+        )
         app.state.correlator = Correlator(runtime=app.state.runtime)
         _rehydrate_correlator(app.state.store, app.state.correlator)
         app.state.ws_manager = ConnectionManager()
         app.state.client = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=15, read=None, write=60, pool=15)
         )
-        app.state.provider = get_provider()
         app.state.proxy = ProxyForwarder(
             upstream,
             app.state.client,

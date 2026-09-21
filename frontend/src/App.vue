@@ -128,6 +128,8 @@ onBeforeUnmount(() => {
   --c-user: #4e8fff;
   --c-assistant: #c084fc;
   --c-tool: #f5a623;
+  /* the advisor (a second model called inside a round trip): badge, chart mark, cost line */
+  --c-advisor: #d6409f;
   /* the LLM (Claude) card in the timeline: green, per the Claude Design palette */
   --c-llm: #1f9d76;
   --font: system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -147,6 +149,7 @@ onBeforeUnmount(() => {
   --c-user: #4e8fff;
   --c-assistant: #c084fc;
   --c-tool: #f5a623;
+  --c-advisor: #f472b6;
   --c-llm: #3ecf8e;
 }
 

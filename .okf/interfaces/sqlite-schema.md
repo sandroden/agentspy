@@ -56,7 +56,8 @@ once, when the event is summarized, and afterwards only on a click
 - `build_summary(kind, subkind, payload, runtime)` is the ONLY place where
   the fields are derived: `snippet`; for round trips `tool_uses`,
   `input_snippet`, `system_chars`, `tools_chars`, `messages_chars`,
-  `artifacts` (inventory, never the content), plus what the
+  `artifacts` (inventory, never the content), `advisor` (only when the
+  round trip ran one, see below), plus what the
   [rehydration](/design/correlation.md) needs — `fingerprint` (already
   computed, `null` without a user message) and `tool_use_ids`; for hooks
   `tool_hint` and, on `UserPromptSubmit`, the WHOLE `prompt` (the
@@ -67,7 +68,8 @@ once, when the event is summarized, and afterwards only on a click
   is marked with the negative version.
 - `SUMMARY_VERSION` must be bumped when the derived fields or their rules
   change (artifact recognition included): rows with another version are
-  rebuilt. The version IS the backfill cursor — missing / outdated /
+  rebuilt (one deliberate exception, the `advisor` record: see "Advisor
+  record" below). The version IS the backfill cursor — missing / outdated /
   current / unreadable (`-version`, not retried at every read).
 - Backfill (`_summarize_stored`): one payload at a time, read as BLOB
   (`CAST(payload AS BLOB)`), lock released between events, commit every
@@ -138,6 +140,56 @@ negligible on later starts), and guarded by `json_valid(payload)` because
 on a copy of the live DB (155 MB, 471 round trips): ~2 s, 0 rows where
 `cache_write_tokens != 5m + 1h`. NULL is preserved as "tier unknown" —
 never flattened to 0 — see [token accounting](/design/token-accounting.md).
+
+# Advisor record: a one-shot re-summarization
+
+The `advisor` record (see [token accounting](/design/token-accounting.md))
+is a new summary field that only a handful of round trips have (19 of 1303
+on the live DB), and **no light column tells which**: the advisor is a
+server-side tool, so it is neither in `tool_names` (client `tool_use`
+names only) nor a `subkind`. The two obvious ways were both measured out:
+a `SUMMARY_VERSION` bump makes every summary stale and rebuilds them all
+from ~1 GB of payloads, and a payload predicate in a candidate query costs
+~10 s at every start (see the compaction migration below).
+
+`_migrate_advisor_summaries_locked` (store startup, after the other
+migrations) therefore looks at the payloads **once** and records that it
+did in `PRAGMA user_version`, until now unused (0): it is from here on the
+monotonic *level of the one-shot re-summarizations applied to this DB*
+(level 1 = advisor). Level reached → no payload scan ever again.
+
+- The key is written only when there was a call, so the summaries of every
+  other round trip are byte-identical to before: that is what makes a
+  version bump unnecessary. New captures get the record from
+  `build_summary` at ingest, a lazily rebuilt summary likewise.
+- The scan: ids of the round trips with a current summary, then one
+  `CAST(payload AS BLOB)` at a time and a **byte-substring test in Python**
+  (`ProviderAdapter.advisor_hint` = `"advisor_message"`, quotes included)
+  before any JSON parsing — never `instr`/`json_valid` in the SQL. The hint
+  proves nothing by itself; a hit is re-summarized with `build_summary`,
+  where `advisor_summary` has the last word, and the summary is rewritten
+  only if it carries the record. With the quotes the hint is sharp: a
+  conversation *about* the advisor holds it JSON-escaped (`\"advisor_…`),
+  so on the live copy 19 hits = 19 records.
+- Measured on a `.backup` copy of the live DB (958 MB, 1303 round trips,
+  947 MB of payloads, 2026-09-21): first run **0.87 s** (19
+  re-summarized), later runs **~11 ms** (the older-shape check below). The whole `Store()` start went
+  from ~1.9 s (the other migrations) to ~2.9 s, once.
+- **Records of an older shape are rebuilt at any start.** The record
+  gained `snippet` after a first DB had been backfilled; those records ARE
+  found on light data — the summaries themselves (`LIKE '%"advisor": {%'`
+  + `json_type(summary,'$.advisor.snippet') IS NULL`) — so with the level
+  reached the migration rebuilds just them. Measured on a copy of the live
+  DB already at level 1 (22 records): 147 ms once, then ~11 ms per start
+  (one scan of the summaries, no payload).
+- Skipped by a provider with an empty `advisor_hint`; rows with a missing
+  or outdated summary are left to the lazy backfill, which builds the
+  record anyway.
+- Blind spots: `count_stale_summaries` / `agentspy-backfill --check` cannot
+  see this kind of staleness (the version did not change); and a round
+  trip recorded by an **older** version of the code *after* the level was
+  set (an old collector still running next to a newer
+  `agentspy-backfill`) keeps a summary without the record.
 
 # Compaction-call migration
 

@@ -5,6 +5,7 @@
  * "what kind of thing just happened", not a real narrative summary.
  */
 import type { EventSummary } from '../types'
+import { ADVISOR_CAPTION } from './advisor'
 
 const VERBS: Record<string, string> = {
   Read: 'Reads a file',
@@ -29,6 +30,13 @@ function verbFor(name: string): string {
 }
 
 export function mechanicalCaption(event: EventSummary): string {
+  // the advisor is a server-side tool: it is not in tool_names, and it comes
+  // before whatever else the round trip does
+  if (event.kind === 'round_trip' && event.advisor) {
+    const names = event.tool_names
+    const rest = names.length === 0 ? 'Then writes the answer, with no other tool.' : clientToolsCaption(names)
+    return `${ADVISOR_CAPTION} ${rest}`
+  }
   if (event.kind === 'round_trip' && event.subkind === 'compaction') {
     return 'Summarizes the whole conversation: the next round trip restarts from this summary, which is why the context drops.'
   }
@@ -36,6 +44,10 @@ export function mechanicalCaption(event: EventSummary): string {
   if (names.length === 0) {
     return 'No tool this time — writes the answer directly.'
   }
+  return clientToolsCaption(names)
+}
+
+function clientToolsCaption(names: string[]): string {
   const unique = [...new Set(names)]
   if (unique.length === 1) {
     const verb = verbFor(unique[0])

@@ -56,6 +56,27 @@ export interface Session {
 export type EventKind = 'round_trip' | 'hook' | 'mcp'
 
 /**
+ * The advisor call made INSIDE a round trip (see utils/advisor): a server-side
+ * tool with which the API runs a second model over the whole transcript. Its
+ * tokens are in no Usage field — those describe the main model's context.
+ * Mirrors ProviderAdapter.advisor_summary().
+ */
+export interface AdvisorCall {
+  /** the advisor's own model: it is priced at ITS rates, not the session's. */
+  model: string | null
+  /** advisor iterations in the round trip (1 in every capture so far). */
+  calls: number
+  /** the whole conversation, read uncached: cache_read_tokens is 0 in every capture. */
+  input_tokens: number
+  cache_read_tokens: number
+  output_tokens: number
+  /** whether the advice came back as text or encrypted; null = no result block. */
+  result: 'readable' | 'redacted' | null
+  /** opening of a readable advice, for the timeline sub-card ("" when encrypted). */
+  snippet?: string
+}
+
+/**
  * Lightweight row for event lists (timeline, context-fill): no full
  * payload, loaded lazily with fetchEventDetail/select().
  */
@@ -94,6 +115,8 @@ export interface EventSummary {
    * UserPromptSubmit hook exists (see TimelineView fallback).
    */
   input_snippet: string
+  /** for round trips: the advisor call made inside it, if any (absent on an EventDetail). */
+  advisor?: AdvisorCall | null
 }
 
 /** Full row (GET /api/events/:id): EventSummary + full payload. */
@@ -177,6 +200,8 @@ export interface StatsItem {
   messages_chars: number | null
   /** Inventory of the context elements for this round trip. */
   artifacts?: ContextArtifact[]
+  /** The advisor call made inside this round trip, if any: NOT in the token fields above. */
+  advisor?: AdvisorCall | null
 }
 
 export type WsMessage =

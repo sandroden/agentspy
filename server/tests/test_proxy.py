@@ -355,3 +355,63 @@ def test_normalize_usage_splits_cache_write_by_ttl():
     plain = adapter.normalize_usage({"input_tokens": 10, "cache_creation_input_tokens": 120})
     assert plain["cache_write_5m_tokens"] is None
     assert plain["cache_write_1h_tokens"] is None
+
+
+# -- advisor (server-side tool) ------------------------------------------------
+# Shape measured on real captures: usage.iterations = message -> advisor_message
+# -> message, and an `advisor_tool_result` block next to the `server_tool_use`.
+
+_ADVISOR_USAGE = {
+    "input_tokens": 2,
+    "cache_read_input_tokens": 95199,
+    "output_tokens": 2304,
+    "iterations": [
+        {"type": "message", "input_tokens": 2, "cache_read_input_tokens": 95199,
+         "output_tokens": 26},
+        {"type": "advisor_message", "model": "claude-opus-5", "input_tokens": 97763,
+         "cache_read_input_tokens": 0, "output_tokens": 3926},
+        {"type": "message", "input_tokens": 2, "cache_read_input_tokens": 96462,
+         "output_tokens": 2278},
+    ],
+}
+
+
+def _advisor_response(result_content):
+    return {
+        "message": {"content": [
+            {"type": "server_tool_use", "id": "srvtoolu_1", "name": "advisor", "input": {}},
+            {"type": "advisor_tool_result", "tool_use_id": "srvtoolu_1",
+             "content": result_content},
+            {"type": "text", "text": "done"},
+        ]},
+        "usage": _ADVISOR_USAGE,
+    }
+
+
+def test_advisor_summary_reads_the_advisor_iteration():
+    adapter = AnthropicAdapter()
+    redacted = {"type": "advisor_redacted_result", "encrypted_content": "EvsUCio"}
+    assert adapter.advisor_summary(_advisor_response(redacted)) == {
+        "model": "claude-opus-5", "calls": 1, "input_tokens": 97763,
+        "cache_read_tokens": 0, "output_tokens": 3926, "result": "redacted", "snippet": "",
+    }
+    readable = {"type": "advisor_result", "text": "don't\n\nover-build " + "x" * 300}
+    summary = adapter.advisor_summary(_advisor_response(readable))
+    assert summary["result"] == "readable"
+    # the opening of the advice, whitespace collapsed: a list preview, not the text
+    assert summary["snippet"].startswith("don't over-build xxx") and len(summary["snippet"]) == 240
+    # in some captured payloads `content` is a JSON string, not an object
+    assert adapter.advisor_summary(_advisor_response(json.dumps(readable)))["result"] == "readable"
+
+
+def test_advisor_summary_needs_the_iteration_not_the_blocks():
+    """A single `message` iteration (every ordinary round trip) is no advisor
+    call, whatever the content quotes; nor is a response with no usage."""
+    adapter = AnthropicAdapter()
+    response = _advisor_response({"type": "advisor_result", "text": "x"})
+    response["usage"] = {"input_tokens": 2, "iterations": [{"type": "message"}]}
+    assert adapter.advisor_summary(response) is None
+    assert adapter.advisor_summary({"usage": {"input_tokens": 2}}) is None
+    assert adapter.advisor_summary({"error": "overloaded"}) is None
+    assert adapter.advisor_summary(None) is None
+    assert AnthropicAdapter.advisor_hint in json.dumps(_ADVISOR_USAGE)

@@ -8,6 +8,7 @@ stream and the discipline on usage (see ``_PROMPT_USAGE_KEYS``).
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from .base import ProviderAdapter, StreamCollector
 
@@ -180,8 +181,29 @@ class SSECollector(StreamCollector):
         return result
 
 
+def _advisor_result(block: dict) -> tuple[str | None, str]:
+    """(``"readable"`` / ``"redacted"`` / None, opening of the advice) from an
+    ``advisor_tool_result`` block. Its ``content`` is an object, but in some
+    captured payloads a JSON string. An encrypted result has no text to show."""
+    content = block.get("content")
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except ValueError:
+            return None, ""
+    kind = content.get("type") if isinstance(content, dict) else None
+    if kind == "advisor_result":
+        text = content.get("text")
+        return "readable", " ".join(text.split())[:240] if isinstance(text, str) else ""
+    if kind == "advisor_redacted_result":
+        return "redacted", ""
+    return None, ""
+
+
 class AnthropicAdapter(ProviderAdapter):
     name = "anthropic"
+    # the type of the usage iteration the advisor model is billed under
+    advisor_hint = '"advisor_message"'
 
     def is_model_call(self, path: str, body: dict | None) -> bool:
         # A body with "messages" is not enough: /v1/messages/count_tokens has it
@@ -218,4 +240,44 @@ class AnthropicAdapter(ProviderAdapter):
             "cache_write_tokens": usage.get("cache_creation_input_tokens"),
             "cache_write_5m_tokens": creation.get("ephemeral_5m_input_tokens"),
             "cache_write_1h_tokens": creation.get("ephemeral_1h_input_tokens"),
+        }
+
+    def advisor_summary(self, response: Any) -> dict | None:
+        # The advisor is a SERVER tool (`tools` entry of type `advisor_*`): the
+        # API runs a second model over the whole transcript inside this one
+        # round trip. `usage.iterations` then reads message -> advisor_message
+        # -> message, and the top-level usage (the columns) describes the main
+        # model only — output_tokens is the sum of the two `message` iterations.
+        # The iteration has the last word, not the content blocks: a
+        # conversation ABOUT the advisor quotes the same strings.
+        if not isinstance(response, dict):
+            return None
+        usage = response.get("usage")
+        iterations = usage.get("iterations") if isinstance(usage, dict) else None
+        calls = [
+            it for it in iterations or []
+            if isinstance(it, dict) and it.get("type") == "advisor_message"
+        ]
+        if not calls:
+            return None
+        message = response.get("message") or response.get("body")
+        content = message.get("content") if isinstance(message, dict) else None
+        results = [
+            _advisor_result(b) for b in content or []
+            if isinstance(b, dict) and b.get("type") == "advisor_tool_result"
+        ]
+        kinds = [kind for kind, _ in results]
+        return {
+            "model": next((it["model"] for it in calls if it.get("model")), None),
+            "calls": len(calls),
+            # measured (19 round trips): the advisor reads the context UNCACHED,
+            # cache_read is always 0 — kept so that a change would show
+            "input_tokens": sum(it.get("input_tokens") or 0 for it in calls),
+            "cache_read_tokens": sum(it.get("cache_read_input_tokens") or 0 for it in calls),
+            "output_tokens": sum(it.get("output_tokens") or 0 for it in calls),
+            # one redacted result is enough to say the advice cannot be read
+            "result": "redacted" if "redacted" in kinds
+            else "readable" if "readable" in kinds else None,
+            # opening of the readable advice, for the lists ("" when encrypted)
+            "snippet": next((text for _, text in results if text), ""),
         }

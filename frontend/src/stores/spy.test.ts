@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { fetchSessionEvents, fetchSessionStats } from '../api/client'
+import { fetchEventDetail, fetchSessionEvents, fetchSessionStats } from '../api/client'
 import type { EventSummary } from '../types'
 import { useSpyStore } from './spy'
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('../api/client')>(),
+  fetchEventDetail: vi.fn(),
   fetchSessionEvents: vi.fn(),
   fetchSessionStats: vi.fn(),
 }))
@@ -27,6 +28,7 @@ function roundTrip(id: number): EventSummary {
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.stubGlobal('localStorage', { getItem: () => null })
+  vi.mocked(fetchEventDetail).mockReset().mockResolvedValue({ ...roundTrip(1), ts_end: null, payload: {} })
   vi.mocked(fetchSessionEvents).mockReset().mockResolvedValue([])
   vi.mocked(fetchSessionStats).mockReset().mockResolvedValue([])
 })
@@ -79,5 +81,21 @@ describe('session selection', () => {
     expect(spy.featuredSessionId).toBe(selected)
     expect(spy.live).toBe(false)
     expect(spy.cursorEvent?.id).toBe(1)
+  })
+})
+
+describe('detail focus', () => {
+  it('the advisor sub-card selects the round trip AND its advisor pass; any other selection resets it', async () => {
+    const spy = useSpyStore()
+    await spy.select(1, 'advisor')
+    expect([spy.selectedEventId, spy.detailFocus]).toEqual([1, 'advisor'])
+
+    await spy.select(1) // the round trip card, or "inside round trip #n"
+    expect([spy.selectedEventId, spy.detailFocus]).toEqual([1, null])
+
+    await spy.select(1, 'advisor')
+    spy.clearSelection()
+    expect([spy.selectedEventId, spy.detailFocus]).toEqual([null, null])
+    expect(fetchEventDetail).toHaveBeenCalledTimes(1) // one payload, two views of it
   })
 })

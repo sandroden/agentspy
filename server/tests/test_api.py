@@ -41,6 +41,7 @@ def test_api_sessions_events_and_stats(tmp_path):
         assert events[0]["id"] == event_id
         assert events[0]["snippet"] == "ok"
         assert "payload" not in events[0]
+        assert events[0]["advisor"] is None  # no server-side advisor call in this round trip
 
         r = client.get(f"/api/events/{event_id}")
         assert r.status_code == 200
@@ -55,6 +56,7 @@ def test_api_sessions_events_and_stats(tmp_path):
         stats = r.json()
         assert len(stats) == 1
         assert stats[0]["system_chars"] == 10
+        assert stats[0]["advisor"] is None
 
 
 def test_foreign_host_header_is_rejected(tmp_path):

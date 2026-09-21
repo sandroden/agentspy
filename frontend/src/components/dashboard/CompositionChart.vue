@@ -17,6 +17,7 @@ import { cacheWriteTiers } from '../../utils/cache'
 import { formatTokens } from '../../utils/format'
 import { anchorIndex, isFailedRoundTrip, okRuns } from '../../utils/roundTrips'
 import { isCompactionCall } from '../../utils/compaction'
+import { advisorTooltip } from '../../utils/advisor'
 
 const props = defineProps<{
   stats: StatsItem[]
@@ -224,6 +225,9 @@ const hasData = computed(() => props.stats.length > 0)
         <span v-if="isCompactionCall(tooltip.item)" class="tooltip-compaction">
           compaction call · summarizes the conversation
         </span>
+        <span v-if="tooltip.item.advisor" class="tooltip-advisor">
+          {{ advisorTooltip(tooltip.item.advisor) }} · not in the areas
+        </span>
         <span v-if="isFailedRoundTrip(tooltip.item)" class="tooltip-error">
           HTTP {{ tooltip.item.status }} · call failed, no usage
         </span>
@@ -328,6 +332,10 @@ const hasData = computed(() => props.stats.length > 0)
 
 .tooltip-compaction {
   color: var(--accent);
+}
+
+.tooltip-advisor {
+  color: var(--c-advisor);
 }
 
 .tooltip .row {

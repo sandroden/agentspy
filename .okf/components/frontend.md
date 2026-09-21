@@ -141,6 +141,46 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   caption explains the drop and the tools column reads "Summary — replaces
   the conversation" instead of "Final answer": a turn with an auto-compact
   reads prompt → compaction round trip → ordinary round trips.
+  **Advisor calls are marked**: a round trip whose `/stats` item carries an
+  `advisor` record (a second model re-read the whole conversation inside
+  that call — see [token accounting](/design/token-accounting.md)) gets a
+  thin pink (`--c-advisor`) diamond drawn AROUND its point in
+  `ContextChart`, with `pointer-events: none` so hover and click stay the
+  point's; the tooltip adds "advisor re-read X tokens (uncached) · wrote
+  Y". The point keeps its height: those tokens are billed, not context. It
+  composes with the other marks (a compaction call never has one: that
+  request drops the advisor tool). `CompositionChart` says it in the
+  tooltip. In the Timeline the advisor follows the **sub-agent
+  precedent** — a chip for the CALL, a block for the model run it caused —
+  because it is a model pass (another model, its own usage, usually the
+  most expensive thing in the round trip), not a tool like Bash: the card
+  carries a "🧭 advisor" badge; the tools column shows the call as a pink
+  chip with no figures ("server tool · input {}": absent from
+  `tool_names`, no hook); and `AdvisorPass.vue` hangs an **advisor pass**
+  sub-card under the round trip card — indented, pink connector — with
+  the advisor's model, its own `ContextGauge` (what IT read, against the
+  advisor model's window via `contextSizeFor`), "97.8k in · uncached ·
+  3.9k out" and the opening of the advice (`advisor.snippet`) or
+  "🔒 advice not readable — the API returns it encrypted, like thinking".
+  It is not an event: no "n/m" number, no effect on round trip counts,
+  turn headers or the playhead. Clicking it selects the round trip with
+  `spy.select(id, 'advisor')` (`detailFocus` in the store; any other
+  selection resets it) and the detail panel switches to its
+  **ADVISOR-PASS mode** (`detail/AdvisorPassDetail.vue`, no tabs): the two
+  are inspectable separately — the round trip card still opens the round
+  trip. Header "🧭 advisor pass" + "inside round trip #n/m ↩" (back to the
+  round trip); advisor model, caller, tokens and the advisor's donut ONLY;
+  then **What it read** — no question, the whole conversation (messages /
+  system / tools sizes, link to the ↑ Request tab) and, above all, the
+  assistant blocks of this response BEFORE the call, labelled "not a
+  question put to the advisor — just the last words it finds in the
+  transcript" (or "Claude called the advisor without writing anything
+  first"); **What it answered** — the advice in full or the not-readable
+  explanation; **What Claude did with it** — the blocks AFTER the result.
+  Everything is read out of the parent round trip's payload (one fetch,
+  two views) by `splitAdvisorResponse()`; the sub-card, not the round trip
+  card, is outlined while the pass is shown. A sub-agent block stays a full-width violet row with
+  its badge in the trigger column, so the two do not read alike.
   The chart panels render on **dark cards** in both themes (the palette
   tokens are redefined on the container, so the SVG internals — grid,
   ticks, text, legends — adapt). Clicking a point on a chart **takes you
@@ -170,7 +210,28 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   monospace meta row; tabs Summary | Request | Response | Delta | JSON —
   the Summary includes a **donut** of the token distribution
   (cache_read/write/input/output, with % from cache) using theme
-  variables; sub-components `ContentBlock`, `MessageBlock`, `JsonTree`,
+  variables, drawn by `detail/UsageDonut.vue` from `utils/donut.ts`; its
+  fixed note ("most of the context comes from cache") is now conditional
+  on the cache share (false for e.g. a compaction call, cache_read 0).
+  A round trip that called the advisor gets **two donuts** — "pass 1 ·
+  main model" (the usage columns) and "pass 2 · 🧭 advisor", pink — side
+  by side when the panel is wide enough (`flex-wrap`, ~215 px each),
+  stacked otherwise: 99% from cache next to 0% from cache is the teaching
+  point, and the note under them says so. When `usage.iterations` has more
+  than one pass the Summary adds a table of the passes (model, input /
+  cache read / cache write / output; the advisor row highlighted) that
+  fits the minimum panel width (320 px) and scrolls inside its own wrapper
+  below that, plus a note on what the advisor is. `ContentBlock` renders
+  `server_tool_use` (for the advisor: "input `{}` — the whole conversation
+  is forwarded") and `advisor_tool_result` — readable advice as text; an
+  encrypted result as a plain-words explanation (the API, not agentspy,
+  returns an opaque blob of N characters that only the model can read;
+  nothing else in the round trip is encrypted — see
+  [service traffic](/design/service-traffic.md)), never the blob; a
+  `thinking` block with no text says "not readable — only a signature"
+  instead of an empty box — in the
+  Response tab and wherever the blocks come back in a later request;
+  sub-components `ContentBlock`, `MessageBlock`, `JsonTree`,
   `SystemReminderText` (expanded/compact view of the `<system-reminder>`
   blocks **and of the skill invocations via slash-command**, persisted —
   see [skill & commands](/design/skill-recognition.md)).
@@ -241,6 +302,17 @@ selection/links.
   compaction marker from the PreCompact `trigger`, which round trip is the
   compaction call, the round trip the context lands on, and the call to
   fall back on when nothing landed (unit-tested).
+- `utils/advisor.ts` — `hasAdvisor()` / `advisorTooltip()` /
+  `ADVISOR_CAPTION` / `usageIterations()` / `advisorPassTokens()` /
+  `advisorResult()` / `splitAdvisorResponse()`: the texts of an advisor
+  call, the passes of `usage.iterations`, the advisor's pass summed for
+  its donut, the content of an `advisor_tool_result` (object or JSON
+  string; readable or encrypted), and a response's blocks split around
+  its advisor call(s) — before / call / result / after (unit-tested).
+- `utils/donut.ts` — `usageDonut()`: slices, conic gradient and cache
+  share of ONE model pass; shared by the two donuts so they compare slice
+  by slice (unit-tested). `utils/caption.ts` puts the advisor first in a round
+  trip's caption.
 - `utils/recentSessions.ts` — `touchRecent()` / `comparableRecent()` /
   `parseCompareCount()`: the most-recently-visited list behind the
   dashboard's "compare" (unit-tested).

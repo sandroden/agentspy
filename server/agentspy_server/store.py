@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .correlate import COMPACTION_SUBKIND, fingerprint, fingerprint_inputs
+from .providers import ProviderAdapter, get_provider
 from .runtimes import AgentRuntime, get_runtime
 
 logger = logging.getLogger(__name__)
@@ -194,6 +195,10 @@ def _tool_uses_from_payload(payload: dict | None, runtime: AgentRuntime) -> list
 # Version of the shape/rules of `build_summary`. Bump it when the derived fields
 # change (new field, different snippet/artifact rules): rows with another
 # version are rebuilt from the payload, lazily on read or by `agentspy-backfill`.
+# NOT bumped for the `advisor` record, on purpose: the key is only there when
+# the round trip made an advisor call, so every other summary is byte-identical
+# to before, and rebuilding ~1 GB of payloads for a handful of rows was not
+# worth it — see ``Store._migrate_advisor_summaries_locked``, a one-shot scan.
 SUMMARY_VERSION = 1
 
 # The columns the lists need: an explicit list, never `payload` and never
@@ -216,7 +221,11 @@ _STALE_PARAMS = (SUMMARY_VERSION, -SUMMARY_VERSION)
 
 
 def build_summary(
-    kind: str, subkind: str | None, payload: dict | None, runtime: AgentRuntime
+    kind: str,
+    subkind: str | None,
+    payload: dict | None,
+    runtime: AgentRuntime,
+    provider: ProviderAdapter | None = None,
 ) -> dict[str, Any]:
     """Everything the lists and the rehydration need from a payload, and nothing
     that lives in a column (``session_id``/``turn_index`` change during
@@ -252,6 +261,13 @@ def build_summary(
             for b in message.get("content", []) or []
             if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id")
         ]
+        # A server-side advisor call made inside this round trip: its tokens are
+        # in no column (those describe the main model's context). The key is
+        # there only when there was one, so the summaries of every other round
+        # trip are unchanged — see ``_migrate_advisor_summaries_locked``.
+        advisor = provider.advisor_summary((payload or {}).get("response")) if provider else None
+        if advisor:
+            summary["advisor"] = advisor
     elif kind == "hook":
         if runtime.is_tool_call_hook(subkind):
             summary["tool_hint"] = runtime.tool_hint(
@@ -265,13 +281,17 @@ def build_summary(
 
 
 def _summary_row(
-    kind: str, subkind: str | None, payload: dict | None, runtime: AgentRuntime
+    kind: str,
+    subkind: str | None,
+    payload: dict | None,
+    runtime: AgentRuntime,
+    provider: ProviderAdapter | None = None,
 ) -> tuple[int, str | None]:
     """(version, summary JSON) for ``event_summaries``; never raises: an event
     must not be lost, nor a backfill stopped, because its summary failed."""
     try:
         return SUMMARY_VERSION, json.dumps(
-            build_summary(kind, subkind, payload, runtime), ensure_ascii=False
+            build_summary(kind, subkind, payload, runtime, provider), ensure_ascii=False
         )
     except Exception:
         logger.exception("agentspy: summary failed for a %s event", kind)
@@ -299,8 +319,14 @@ def count_stale_summaries(db_path: str | Path) -> int:
 
 
 class Store:
-    def __init__(self, db_path: str | Path | None = None, runtime: AgentRuntime | None = None):
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        runtime: AgentRuntime | None = None,
+        provider: ProviderAdapter | None = None,
+    ):
         self.runtime = runtime or get_runtime()
+        self.provider = provider or get_provider()
         self.db_path = str(db_path) if db_path is not None else default_db_path()
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
@@ -318,6 +344,7 @@ class Store:
             # before the labels: the sessions it empties need no relabelling
             self._migrate_compaction_calls_locked()
             self._migrate_service_labels_locked()
+            self._migrate_advisor_summaries_locked()
             self._conn.commit()
         # The DB can contain prompts/responses in clear text: we restrict the
         # permissions to the owner only. Best-effort (WAL/SHM may not exist,
@@ -604,6 +631,92 @@ class Store:
         if labels:
             logger.info("agentspy: service labels migration: %d sessions relabelled", len(labels))
 
+    # ``PRAGMA user_version`` = level of the one-shot re-summarizations already
+    # applied to this DB (monotonic; 0 on a DB that never saw one). Level 1:
+    # the advisor record.
+    _RESUMMARIZED_ADVISOR = 1
+
+    def _migrate_advisor_summaries_locked(self) -> dict[str, int]:
+        """Gives the round trips already recorded their ``advisor`` record, lock
+        already taken. New captures get it from ``build_summary`` at ingest.
+
+        The clean way to add a summary field is a ``SUMMARY_VERSION`` bump, but
+        that makes EVERY summary stale and rebuilds them all from the payloads
+        (~1 GB on a live DB), for a field that only a handful of round trips
+        have — and no light column tells which: the advisor is a server tool,
+        it is in neither ``tool_names`` nor ``subkind``. So the payloads are
+        looked at ONCE, and ``PRAGMA user_version`` records that it was done: a
+        later start reads no payload (see the older-shape check below).
+
+        One payload at a time, read as BLOB, with a byte-substring test
+        (``ProviderAdapter.advisor_hint``) in Python before any JSON parsing —
+        never ``instr``/``json_valid`` in the SQL, see the compaction migration.
+        The hint alone proves nothing (a conversation ABOUT the advisor quotes
+        it): a hit is re-summarized with ``build_summary``, where the provider's
+        own recognizer has the last word, so the row is identical to one
+        summarized live. Rows without a summary, or with an outdated one, are
+        left to the lazy backfill, which builds the record anyway.
+
+        With the level reached, what is left is the records of an OLDER SHAPE
+        (the record gained ``snippet`` after the first DBs were backfilled):
+        those ARE found on light data — the summaries themselves — so they are
+        rebuilt at any start, a few ms when there is none.
+
+        Not covered: a round trip recorded by an older version of the code
+        AFTER the level was set (an old collector still running next to a newer
+        ``agentspy-backfill``) keeps a summary without the record.
+        """
+        counts = {"scanned": 0, "hits": 0, "resummarized": 0}
+        hint = self.provider.advisor_hint.encode("utf-8")
+        if not hint:
+            return counts  # a provider without an advisor: nothing to look for
+        level = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if level >= self._RESUMMARIZED_ADVISOR:
+            candidates = self._conn.execute(
+                "SELECT s.event_id AS id FROM event_summaries s"
+                " WHERE s.version = ? AND s.summary LIKE '%\"advisor\": {%'"
+                "  AND json_type(s.summary, '$.advisor.snippet') IS NULL",
+                (SUMMARY_VERSION,),
+            ).fetchall()
+        else:
+            candidates = self._conn.execute(
+                "SELECT e.id FROM events e JOIN event_summaries s ON s.event_id = e.id"
+                " WHERE e.kind = 'round_trip' AND e.payload IS NOT NULL AND s.version = ?",
+                (SUMMARY_VERSION,),
+            ).fetchall()
+        for event_id in [r["id"] for r in candidates]:
+            # one payload at a time: the big sessions carry MBs per round trip
+            row = self._conn.execute(
+                "SELECT subkind, CAST(payload AS BLOB) AS payload FROM events WHERE id = ?",
+                (event_id,),
+            ).fetchone()
+            counts["scanned"] += 1
+            if row is None or not row["payload"] or hint not in row["payload"]:
+                continue
+            counts["hits"] += 1
+            try:
+                summary = build_summary(
+                    "round_trip", row["subkind"], json.loads(row["payload"]),
+                    self.runtime, self.provider,
+                )
+            except Exception:  # never fatal: the row keeps the summary it has
+                logger.exception("agentspy: advisor migration: event %d skipped", event_id)
+                continue
+            del row
+            if summary.get("advisor"):
+                self._conn.execute(
+                    "UPDATE event_summaries SET summary = ? WHERE event_id = ?",
+                    (json.dumps(summary, ensure_ascii=False), event_id),
+                )
+                counts["resummarized"] += 1
+        self._conn.execute(f"PRAGMA user_version = {self._RESUMMARIZED_ADVISOR}")
+        if counts["scanned"]:
+            logger.info(
+                "agentspy: advisor migration: %(scanned)d round trips looked at,"
+                " %(resummarized)d carry an advisor call (%(hits)d mention it)", counts,
+            )
+        return counts
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
@@ -782,7 +895,9 @@ class Store:
         dedup_key = _dedup_key(session_id, kind, subkind, ts_start, ts_end, payload_json)
         # derived here, from the dict already in hand and outside the lock: the
         # read side will never have to open the payload again
-        summary_version, summary_json = _summary_row(kind, subkind, payload, self.runtime)
+        summary_version, summary_json = _summary_row(
+            kind, subkind, payload, self.runtime, self.provider
+        )
         with self._lock:
             # INSERT OR IGNORE: a re-ingest/re-seed/replay of the SAME event
             # (identical key) does not create a duplicate that would double the
@@ -940,7 +1055,7 @@ class Store:
                     version, summary_json = -SUMMARY_VERSION, None
                 else:
                     version, summary_json = _summary_row(
-                        row["kind"], row["subkind"], payload, self.runtime
+                        row["kind"], row["subkind"], payload, self.runtime, self.provider
                     )
                     del payload
                 del row
@@ -1008,6 +1123,9 @@ class Store:
             "tool_hint": summary.get("tool_hint") or "",
             "snippet": summary.get("snippet") or "",
             "input_snippet": summary.get("input_snippet") or "",
+            # None, or the advisor call made inside this round trip (a second
+            # model re-reading the whole transcript): in no token column
+            "advisor": summary.get("advisor"),
         }
 
     def get_session_events(self, session_id: str) -> list[dict[str, Any]]:
@@ -1136,6 +1254,9 @@ class Store:
                     # Educational inventory of the items that entered the context,
                     # derived from the body when the event was summarized.
                     "artifacts": summary.get("artifacts") or [],
+                    # None, or the advisor call made inside this round trip: its
+                    # tokens are NOT in the columns above (the main model's context)
+                    "advisor": summary.get("advisor"),
                 }
             )
         return stats

@@ -44,6 +44,9 @@ function persist(key: string, value: string) {
   }
 }
 
+/** An entity inside the selected event that the detail panel can show on its own. */
+export type DetailFocus = 'advisor' | null
+
 export const useSpyStore = defineStore('spy', () => {
   // -- state ------------------------------------------------------------
   const sessions = ref<Record<string, Session>>({})
@@ -67,6 +70,11 @@ export const useSpyStore = defineStore('spy', () => {
   /** index (in `events`) of the last visible event. */
   const cursor = ref(-1)
   const selectedEventId = ref<number | null>(null)
+  /** What of the selected event the detail panel shows: null = the event,
+   *  'advisor' = the advisor's pass inside that round trip (the panel's
+   *  ADVISOR-PASS mode, opened by the timeline's advisor sub-card). Every
+   *  selection sets it, so any other click goes back to the event. */
+  const detailFocus = ref<DetailFocus>(null)
   const detailCache = ref<Record<number, EventDetail>>({})
   const detailLoading = ref(false)
   /** true when the last fetchEventDetail for the selected event failed (lets the
@@ -419,8 +427,9 @@ export const useSpyStore = defineStore('spy', () => {
     if (!showHooks.value && !live.value && events.value.length) setCursor(cursor.value)
   }
 
-  async function select(eventId: number) {
+  async function select(eventId: number, focus: DetailFocus = null) {
     selectedEventId.value = eventId
+    detailFocus.value = focus
     detailError.value = false
     if (detailCache.value[eventId]) return
     detailLoading.value = true
@@ -437,6 +446,7 @@ export const useSpyStore = defineStore('spy', () => {
 
   function clearSelection() {
     selectedEventId.value = null
+    detailFocus.value = null
     detailError.value = false
   }
 
@@ -520,6 +530,7 @@ export const useSpyStore = defineStore('spy', () => {
     live,
     cursor,
     selectedEventId,
+    detailFocus,
     detailCache,
     detailLoading,
     detailError,

@@ -3,9 +3,7 @@ type: Design Note
 title: Token accounting and cost estimation
 description: Real usage from the API response for the totals; char/4 estimate for the per-component breakdown; educational pricing per model family and per cache TTL.
 tags: [token, usage, costs, cache]
-generated:
-  by: process:okf-migrate
-  at: 2026-09-18T00:00:00Z
+generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
 ---
 
 Two levels of precision, deliberate:
@@ -19,6 +17,44 @@ Two levels of precision, deliberate:
   tokens as char/4. It serves the context-fill to show *what* the context
   is made of. Planned improvement: a `count_tokens` endpoint for
   precision.
+
+# Occupancy, not throughput — and the advisor outside of it
+
+The token columns carry the **occupancy** of the context window: the
+prompt as `message_start` reports it (`_PROMPT_USAGE_KEYS` in
+`providers/anthropic.py`), never the cumulative figures of
+`message_delta`, which count the prompt once per pass and made the gauge
+spike. It is what the gauge and the fill charts need, and the deliberate
+choice ("option A") over billing-exact throughput.
+
+A round trip that calls the **advisor** (a server-side tool, see
+[service traffic](/design/service-traffic.md)) makes three passes in one
+HTTP call, `usage.iterations` = `message → advisor_message → message`.
+Event 2390 of the live DB:
+
+| pass | model | input | cache read | cache write | output |
+|---|---|---|---|---|---|
+| message | opus-5 | 2 | 95,199 | 1,263 (1h) | 26 |
+| advisor_message | opus-5 | **97,763** | **0** | 0 | 3,926 |
+| message | opus-5 | 2 | 96,462 | 958 (5m) | 2,278 |
+
+The columns hold the first pass's prompt, and `output_tokens` = 2,304 is
+the sum of the two `message` passes: the advisor pass is in **no column**.
+It is not occupancy — the main model's window never holds those 97k
+tokens twice — so it must not move the gauge or the context chart; but it
+is the most expensive thing in the round trip, read **uncached** (cache
+read 0 in all 22 measured calls). `ProviderAdapter.advisor_summary` turns
+it into a record of its own —
+`{model, calls, input_tokens, cache_read_tokens, output_tokens, result, snippet}` —
+stored in the event summary and exposed by `/events` and `/stats`
+([SQLite schema](/interfaces/sqlite-schema.md),
+[REST API](/interfaces/rest-api.md)). The UI gives it the weight of a model
+pass: in the timeline a sub-card of its own under the round trip card
+(model, its own gauge, in / uncached / out, the opening of the advice) next
+to the chip of the call; in the detail panel a second donut — 0% from
+cache — beside the main model's ~99%, and an iterations table; in the
+context chart a pink diamond around the point, which does not move.
+The totals and the cost estimate do not count it yet.
 
 # Cache write: the TTL is part of the data
 

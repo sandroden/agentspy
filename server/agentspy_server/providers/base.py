@@ -20,6 +20,7 @@ this interface.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Any
 
 
 class StreamCollector(ABC):
@@ -43,6 +44,11 @@ class ProviderAdapter(ABC):
     """Everything agentspy needs to know about a provider's protocol."""
 
     name: str = "?"
+
+    # Plain substring every response that ran a server-side advisor carries (see
+    # ``advisor_summary``): lets the store prefilter stored payloads without
+    # parsing them. Empty = the provider has no such tool.
+    advisor_hint: str = ""
 
     @abstractmethod
     def is_model_call(self, path: str, body: dict | None) -> bool:
@@ -79,3 +85,18 @@ class ProviderAdapter(ABC):
         ``cache_write_5m_tokens`` / ``cache_write_1h_tokens`` (absent or None
         if the tier is unknown: they must not be flattened to 0).
         """
+
+    def advisor_summary(self, response: Any) -> dict | None:
+        """Light record of the advisor call made INSIDE this round trip, or None.
+
+        Some providers run server-side tools within one HTTP round trip; the
+        advisor is the expensive one: a second model re-reads the whole
+        transcript before the answer goes on. Its tokens are in no usage column
+        (they describe the main model's context), so the lists would never see
+        it. Concrete (returns None) so a provider without the notion can ignore
+        the question. Expected keys: ``model``, ``calls``, ``input_tokens``,
+        ``cache_read_tokens``, ``output_tokens``, ``result`` — ``"readable"``,
+        ``"redacted"`` or None when the result block is missing — and
+        ``snippet``, the opening of a readable advice ("" otherwise).
+        """
+        return None

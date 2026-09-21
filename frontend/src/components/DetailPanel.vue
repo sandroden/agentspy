@@ -7,6 +7,8 @@ import { computed, provide, ref, watch, watchEffect } from 'vue'
 import { useSpyStore } from '../stores/spy'
 import { fetchEventDetail } from '../api/client'
 import type { EventDetail, EventSummary } from '../types'
+import { advisorPassTokens, usageIterations } from '../utils/advisor'
+import { usageDonut } from '../utils/donut'
 import { cacheWriteTiers } from '../utils/cache'
 import { formatDuration, formatTime, formatTokens } from '../utils/format'
 import { abbreviateModel } from '../utils/model'
@@ -14,6 +16,8 @@ import Collapsible from './detail/Collapsible.vue'
 import ContentBlock from './detail/ContentBlock.vue'
 import JsonTree from './detail/JsonTree.vue'
 import MessageBlock from './detail/MessageBlock.vue'
+import AdvisorPassDetail from './detail/AdvisorPassDetail.vue'
+import UsageDonut from './detail/UsageDonut.vue'
 import { compactViewKey, cwdKey } from './detail/detailKeys'
 
 // -- compact system-reminder view ------------------------------------------
@@ -115,38 +119,42 @@ const tabs = computed<{ id: TabId; label: string; icon: string }[]>(() => {
 const rawUsage = computed<AnyRecord>(() => asRecord(payload.value.response).usage ?? {})
 
 /**
- * Token distribution for the Summary donut: the four usage buckets as pie
- * slices plus the share of the input context that came from cache. Colours are
- * theme tokens (no hardcoded dark), so the donut follows light/dark like the
- * dashboard charts.
+ * Token distribution of the main model (utils/donut, drawn by UsageDonut): the
+ * usage columns, i.e. the context of the FIRST pass — what the gauge shows.
  */
-const usageDonut = computed(() => {
-  const u = detail.value?.usage
-  if (!u || detail.value?.kind !== 'round_trip') return null
-  const slices = [
-    { key: 'cache_read', label: 'cache_read', value: u.cache_read_tokens, color: 'var(--c-user)' },
-    { key: 'cache_write', label: 'cache_write', value: u.cache_write_tokens, color: 'var(--c-assistant)' },
-    { key: 'input', label: 'new input', value: u.input_tokens, color: 'var(--c-llm)' },
-    { key: 'output', label: 'output', value: u.output_tokens, color: 'var(--c-tool)' },
-  ]
-  const total = slices.reduce((s, x) => s + Math.max(0, x.value), 0)
-  if (total <= 0) return null
-  let acc = 0
-  const stops: string[] = []
-  for (const s of slices) {
-    const start = (acc / total) * 100
-    acc += Math.max(0, s.value)
-    const end = (acc / total) * 100
-    stops.push(`${s.color} ${start}% ${end}%`)
-  }
-  const inputContext = u.input_tokens + u.cache_read_tokens + u.cache_write_tokens
-  const cachePct = inputContext > 0 ? Math.round((u.cache_read_tokens / inputContext) * 100) : 0
-  return {
-    gradient: `conic-gradient(${stops.join(', ')})`,
-    slices: slices.map((s) => ({ ...s, value: Math.max(0, s.value) })),
-    cachePct,
-  }
-})
+const mainPass = computed(() =>
+  detail.value?.kind === 'round_trip' && detail.value.usage ? detail.value.usage : null
+)
+const mainDonut = computed(() => usageDonut(mainPass.value))
+
+/**
+ * The passes the API made inside this round trip (`usage.iterations`), shown
+ * only when there is more than one: with the advisor it reads message →
+ * advisor_message → message. The donut above is the FIRST pass (the context
+ * occupancy the columns carry); the advisor's tokens are in none of its slices.
+ */
+const iterations = computed(() =>
+  detail.value?.kind === 'round_trip' ? usageIterations(rawUsage.value) : []
+)
+/**
+ * ADVISOR-PASS mode: the panel was opened from the timeline's advisor sub-card
+ * (`spy.detailFocus`), so it shows that pass as an entity of its own
+ * (AdvisorPassDetail) instead of the round trip's tabs. Any other selection
+ * resets the focus; "inside round trip #n" goes back to the round trip.
+ */
+const advisorMode = computed(
+  () => spy.detailFocus === 'advisor' && detail.value?.kind === 'round_trip',
+)
+
+function openRoundTrip(tab: TabId = 'summary') {
+  if (!detail.value) return
+  activeTab.value = tab
+  void spy.select(detail.value.id)
+}
+
+/** The advisor's own pass, for the second donut: same conversation, another
+ *  model, nothing from cache — the contrast with the first donut is the point. */
+const advisorPass = computed(() => advisorPassTokens(iterations.value))
 
 /**
  * Split of cache_write by cache TTL (5 minutes vs 1 hour), read from the usage
@@ -316,7 +324,7 @@ const copied = ref(false)
 
 /** Retry the detail fetch for the selected event (cache miss on error → refetch). */
 function retryDetail() {
-  if (spy.selectedEventId != null) void spy.select(spy.selectedEventId)
+  if (spy.selectedEventId != null) void spy.select(spy.selectedEventId, spy.detailFocus)
 }
 
 async function copyJson() {
@@ -347,7 +355,20 @@ async function copyJson() {
     <template v-else>
       <header class="header">
         <div class="title-row">
-          <template v-if="roundTripPosition">
+          <template v-if="advisorMode">
+            <span class="kind-title kind-title--advisor">🧭 advisor pass</span>
+            <button
+              type="button"
+              class="parent-link"
+              title="The advisor ran inside this round trip's HTTP call: open the round trip"
+              @click="openRoundTrip()"
+            >
+              inside round trip
+              <template v-if="roundTripPosition">#{{ roundTripPosition.index }}/{{ roundTripPosition.total }}</template>
+              ↩
+            </button>
+          </template>
+          <template v-else-if="roundTripPosition">
             <span class="kind-title">round trip</span>
             <span class="rt-pill">#{{ roundTripPosition.index }}/{{ roundTripPosition.total }}</span>
           </template>
@@ -373,7 +394,11 @@ async function copyJson() {
         </div>
       </header>
 
-      <nav class="tabs">
+      <div v-if="advisorMode" class="tab-content">
+        <AdvisorPassDetail :detail="detail" @open-request="openRoundTrip('request')" />
+      </div>
+
+      <nav v-if="!advisorMode" class="tabs">
         <button
           v-for="t in tabs"
           :key="t.id"
@@ -385,7 +410,7 @@ async function copyJson() {
         </button>
       </nav>
 
-      <div class="tab-content">
+      <div v-if="!advisorMode" class="tab-content">
         <!-- SUMMARY -->
         <section v-if="activeTab === 'summary'" class="tab-summary">
           <template v-if="detail.kind === 'round_trip'">
@@ -415,32 +440,69 @@ async function copyJson() {
             </table>
 
             <div class="section-title">Token distribution</div>
-            <div v-if="usageDonut" class="donut-block">
-              <div class="donut-wrap">
-                <div class="donut" :style="{ background: usageDonut.gradient }"></div>
-                <div class="donut-hole">
-                  <b>{{ usageDonut.cachePct }}%</b>
-                  <span>from cache</span>
-                </div>
-              </div>
-              <ul class="donut-legend">
-                <li v-for="s in usageDonut.slices" :key="s.key">
-                  <i class="swatch" :style="{ backgroundColor: s.color }"></i>
-                  <span class="dl-label">{{ s.label }}</span>
-                  <b>{{ formatTokens(s.value) }}</b>
-                  <span v-if="s.key === 'cache_write' && cacheCreationSplit" class="cache-tiers">
-                    <span v-for="(t, i) in cacheCreationSplit" :key="t.label">
-                      <span v-if="i > 0"> · </span>{{ t.label }}: {{ formatTokens(t.value) }}
-                    </span>
-                  </span>
-                </li>
-              </ul>
+            <div v-if="mainPass && mainDonut" class="donut-pair">
+              <UsageDonut
+                :tokens="mainPass"
+                :title="advisorPass ? `pass 1 · main model · ${abbreviateModel(detail.model)}` : `main model · ${abbreviateModel(detail.model)}`"
+                :cache-tiers="cacheCreationSplit"
+              />
+              <UsageDonut
+                v-if="advisorPass"
+                :tokens="advisorPass"
+                :title="`pass 2 · 🧭 advisor · ${abbreviateModel(advisorPass.model ?? detail.model)}`"
+                advisor
+              />
             </div>
             <p v-else class="placeholder">no token usage recorded</p>
-            <p v-if="usageDonut" class="donut-note">
+            <p v-if="advisorPass" class="donut-note">
+              Same conversation, two readers. The main model finds {{ mainDonut?.cachePct ?? 0 }}% of it in
+              <b>cache</b>; the advisor is another model and reads it all as <b>new input</b>, at full
+              price — that is why it is the expensive pass of this round trip.
+            </p>
+            <p v-else-if="mainDonut && mainDonut.cachePct >= 50" class="donut-note">
               Most of the context comes from <b>cache</b> (already-seen tokens), not new input — that
               is why long round trips stay cheap and fast.
             </p>
+            <p v-else-if="mainDonut" class="donut-note">
+              Only {{ mainDonut.cachePct }}% of the context comes from <b>cache</b>: the rest is new input,
+              or is being written to cache now, at full price or more — a first request, or a prefix that
+              changed.
+            </p>
+
+            <template v-if="iterations.length">
+              <div class="section-title">Passes inside this round trip (usage.iterations)</div>
+              <div class="iterations-wrap">
+                <table class="iterations">
+                  <thead>
+                    <tr>
+                      <th>pass</th>
+                      <th>model</th>
+                      <th>input</th>
+                      <th title="cache_read_input_tokens">c.read</th>
+                      <th title="cache_creation_input_tokens">c.write</th>
+                      <th>output</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(it, i) in iterations" :key="i" :class="{ advisor: it.type === 'advisor_message' }">
+                      <td :title="it.type">{{ i + 1 }} · {{ it.type === 'advisor_message' ? 'advisor' : it.type }}</td>
+                      <td :title="it.model ?? detail.model ?? ''">{{ abbreviateModel(it.model ?? detail.model) }}</td>
+                      <td>{{ formatTokens(it.input_tokens) }}</td>
+                      <td>{{ formatTokens(it.cache_read_tokens) }}</td>
+                      <td>{{ formatTokens(it.cache_write_tokens) }}</td>
+                      <td>{{ formatTokens(it.output_tokens) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p v-if="advisorPass" class="donut-note">
+                One HTTP call, three model passes. Claude called the <b>advisor</b>, a server-side tool whose
+                input is <code>{}</code>: there is no question, the API forwards the <b>whole conversation</b>
+                to a second model. Its advice comes back as a block of the response and Claude re-reads the
+                prompt (pass 3) to go on. The first donut is the usage the columns carry — the context of
+                pass 1, the output of passes 1 and 3; the advisor's tokens are billed but are not context.
+              </p>
+            </template>
 
             <div class="section-title">Full usage (raw API)</div>
             <JsonTree :value="rawUsage" />
@@ -718,6 +780,27 @@ async function copyJson() {
   color: var(--text);
 }
 
+.kind-title--advisor {
+  color: var(--c-advisor);
+}
+
+/* back to the round trip the advisor ran in */
+.parent-link {
+  border: 1px solid color-mix(in srgb, var(--c-advisor) 40%, var(--border));
+  background-color: color-mix(in srgb, var(--c-advisor) 8%, transparent);
+  color: var(--text);
+  border-radius: 99px;
+  padding: 1px 9px;
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.parent-link:hover {
+  border-color: var(--c-advisor);
+}
+
 .rt-pill {
   font: 700 0.68rem 'JetBrains Mono', ui-monospace, monospace;
   color: #fff;
@@ -876,92 +959,12 @@ async function copyJson() {
   font-weight: 600;
 }
 
-/* -- token-distribution donut (Summary) -- */
-.donut-block {
+/* -- token-distribution donuts (Summary): side by side when the panel is wide
+   enough for two, stacked otherwise -- */
+.donut-pair {
   display: flex;
-  align-items: center;
-  gap: 1rem;
-}
-
-.donut-wrap {
-  position: relative;
-  width: 92px;
-  height: 92px;
-  flex: none;
-}
-
-.donut {
-  width: 92px;
-  height: 92px;
-  border-radius: 50%;
-}
-
-.donut-hole {
-  position: absolute;
-  inset: 15px;
-  border-radius: 50%;
-  background-color: var(--panel);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-
-.donut-hole b {
-  font-size: 0.95rem;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
-
-.donut-hole span {
-  font-size: 0.58rem;
-  color: var(--muted-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-
-.donut-legend {
-  list-style: none;
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-}
-
-.donut-legend li {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.75rem;
-  color: var(--muted);
-}
-
-.donut-legend .swatch {
-  width: 9px;
-  height: 9px;
-  border-radius: 2px;
-  flex: none;
-}
-
-.donut-legend .dl-label {
-  flex: 1;
-  min-width: 0;
-}
-
-.donut-legend b {
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.72rem;
-}
-
-.donut-legend .cache-tiers {
-  flex: none;
-  font-size: 0.68rem;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 .donut-note {
@@ -973,6 +976,49 @@ async function copyJson() {
 
 .donut-note b {
   color: var(--text);
+}
+
+/* -- usage.iterations: the passes inside one round trip (Summary) -- */
+/* a narrow panel scrolls the table, never the whole tab */
+.iterations-wrap {
+  overflow-x: auto;
+}
+
+.iterations {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.iterations th {
+  text-align: right;
+  font-weight: 600;
+  font-size: 0.68rem;
+  color: var(--muted);
+  padding: 0.15rem 0.18rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.iterations td {
+  text-align: right;
+  padding: 0.2rem 0.18rem;
+}
+
+.iterations th,
+.iterations td {
+  white-space: nowrap;
+}
+
+.iterations th:nth-child(-n + 2),
+.iterations td:nth-child(-n + 2) {
+  text-align: left;
+}
+
+.iterations tr.advisor td {
+  color: var(--c-advisor);
+  background-color: color-mix(in srgb, var(--c-advisor) 9%, transparent);
+  font-weight: 600;
 }
 
 .chips {

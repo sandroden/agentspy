@@ -9,8 +9,10 @@ import { formatDuration, formatTime } from '../../utils/format'
 import { relativizeHint, toolIcon, truncateMiddle } from '../../utils/toolIcon'
 import { parseSlashCommand } from '../../utils/command'
 import { mechanicalCaption } from '../../utils/caption'
+import { advisorTooltip } from '../../utils/advisor'
 import { artifactIcon } from '../../utils/artifactMeta'
 import type { EventSummary } from '../../types'
+import AdvisorPass from './AdvisorPass.vue'
 import ContextGauge from './ContextGauge.vue'
 
 const props = defineProps<{
@@ -77,6 +79,11 @@ function onClick() {
   void spy.select(props.event.id)
 }
 
+/** Same round trip, but with the detail panel on the advisor's pass. */
+function openAdvisor() {
+  void spy.select(props.event.id, 'advisor')
+}
+
 /**
  * Context items seen for the FIRST time in this round trip: the chip shows up
  * only once, in the round trip where the item enters. Click → opens the
@@ -131,7 +138,7 @@ function openInventory() {
     <div class="col col-claude">
       <div
         class="bubble-claude"
-        :class="{ selected, error: isError }"
+        :class="{ selected: selected && spy.detailFocus !== 'advisor', error: isError }"
         @click="onClick"
       >
         <div class="bubble-meta">
@@ -144,12 +151,26 @@ function openInventory() {
             title="Claude Code asked the model to summarize the conversation; the next round trip restarts from the summary"
             >🗜️ compaction</span
           >
+          <span
+            v-if="event.advisor"
+            class="advisor"
+            :title="advisorTooltip(event.advisor) + ' — a second model, inside this same round trip; not in the context gauge'"
+            >🧭 advisor</span
+          >
           <span v-if="hasThinking" class="thinking">🧠 thinking</span>
           <span v-if="isError" class="status-badge">status {{ event.status }}</span>
           <ContextGauge :usage="event.usage" :model="event.model" class="ctx" />
         </div>
         <p v-if="event.snippet" class="bubble-text">{{ event.snippet }}</p>
       </div>
+      <!-- the advisor's pass: a model run INSIDE this round trip, so nested under
+           its card and never numbered; opens the detail panel on the pass itself -->
+      <AdvisorPass
+        v-if="event.advisor"
+        :advisor="event.advisor"
+        :selected="selected && spy.detailFocus === 'advisor'"
+        @open="openAdvisor"
+      />
       <p class="caption">💡 {{ caption }}</p>
       <!-- context injected by the harness: OUTSIDE the green bubble (it is
            input, not the model's answer) -->
@@ -171,6 +192,17 @@ function openInventory() {
     </div>
 
     <div class="col col-tools">
+      <!-- server-side tool: run by the API inside this round trip, no hook, no tool_result from Claude Code -->
+      <div
+        v-if="event.advisor"
+        class="tool-chip tool-chip--advisor"
+        title="Server-side tool: its input is {} — the API forwards the whole conversation to a second model"
+      >
+        <span class="tool-icon">🧭</span>
+        <span class="tool-name">advisor</span>
+        <!-- the CALL only: what the pass read and wrote is on its card, on the left -->
+        <span class="tool-hint">server tool · input {}</span>
+      </div>
       <template v-if="toolBadges.length">
         <div v-for="(tool, i) in toolBadges" :key="`${tool.name}-${i}`" class="tool-chip" :title="tool.full || undefined">
           <span class="tool-icon">{{ toolIcon(tool.name) }}</span>
@@ -308,6 +340,16 @@ function openInventory() {
   font-weight: 600;
 }
 
+/* advisor call: same colour as its mark on the dashboard chart */
+.advisor {
+  color: var(--c-advisor);
+  background-color: color-mix(in srgb, var(--c-advisor) 14%, transparent);
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-family: 'Inter', sans-serif;
+  font-weight: 600;
+}
+
 .status-badge {
   color: #fff;
   background-color: var(--danger);
@@ -346,6 +388,13 @@ function openInventory() {
   padding: 6px 10px;
   font-size: 12px;
   color: color-mix(in srgb, var(--c-tool) 55%, var(--text));
+}
+
+.tool-chip--advisor {
+  background-color: color-mix(in srgb, var(--c-advisor) 10%, var(--panel-alt));
+  border-color: color-mix(in srgb, var(--c-advisor) 35%, var(--border));
+  color: color-mix(in srgb, var(--c-advisor) 60%, var(--text));
+  margin-bottom: 6px;
 }
 
 .tool-name {

@@ -47,7 +47,14 @@ Anthropic's Messages API**. Consequences:
 `analyze_request(body)`, `stream_collector()`, `json_response_summary(body)`,
 `normalize_usage(usage)`. The `ProxyForwarder` stays pure
 provider-agnostic transport; the emitted record carries the `provider`
-field.
+field. One concrete question a provider may ignore:
+`advisor_summary(response)` (default `None`) with its prefilter
+`advisor_hint` (default `""`) — did the API run a server-side advisor
+inside this round trip? It is wire shape (`usage.iterations`, the
+`server_tool_use` / `advisor_tool_result` blocks), hence provider and not
+runtime knowledge; the `Store` takes a `provider` next to its `runtime`
+and asks it in `build_summary`. See
+[token accounting](/design/token-accounting.md).
 
 `AgentRuntime` (runtimes/base.py): a declarative vocabulary
 (`session_id_header`, `hook_user_prompt`, `hook_pre/post_tool_use`,

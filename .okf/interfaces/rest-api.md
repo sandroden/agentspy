@@ -18,15 +18,26 @@ Served by the [collector server](/components/collector-server.md) on
 | `GET /api/sessions/{id}/events` | Lightweight event summaries (without payload), ordered by `ts_start`. Served from the persisted [event summaries](/interfaces/sqlite-schema.md): the payloads are not read. |
 | `GET /api/events/{id}` | Full event row with the complete payload (lazy-loaded on click). 404 if absent. |
 | `GET /api/events/{id}/artifact?key=<kind>\|<path>` | Content of a single context artifact of that round trip (`{kind, label, path, media_type, format, content, images, chars}`), read on demand. 400 without `key`, 404 if the artifact is not in that body. |
-| `GET /api/sessions/{id}/stats` | Per-round-trip series (real tokens + HTTP `status` + `subkind` — null, or `compaction` for the call that summarizes the conversation, a point the charts draw differently — + char estimates of system/tools/messages + `artifacts` inventory) for the context-fill. A failed call (`status` >= 400) has null tokens: the charts draw it as an error mark, not as 0 tokens. Same source as `/events`: persisted summaries, no payload. The response shapes did not change with the summaries. |
+| `GET /api/sessions/{id}/stats` | Per-round-trip series (real tokens + HTTP `status` + `subkind` — null, or `compaction` for the call that summarizes the conversation, a point the charts draw differently — + char estimates of system/tools/messages + `artifacts` inventory + `advisor`, see below) for the context-fill. A failed call (`status` >= 400) has null tokens: the charts draw it as an error mark, not as 0 tokens. Same source as `/events`: persisted summaries, no payload. The response shapes did not change with the summaries. |
 
 # Event summary
 
 ```
 {id, kind, subkind, session_id, turn_index, agent_id,
  ts_start, duration_s, ttfb_s, model, status, stop_reason,
- usage{...}, tool_names, snippet}
+ usage{...}, tool_names, snippet, advisor}
 ```
+
+`advisor` (on the event summaries and on the `/stats` items) is `null`, or
+the advisor call made **inside** that round trip:
+`{model, calls, input_tokens, cache_read_tokens, output_tokens, result, snippet}`
+with `result` = `readable` | `redacted` | `null` and `snippet` = the
+opening (240 chars, whitespace collapsed) of a readable advice, `""`
+otherwise. Its tokens are in no
+`usage` field — those describe the main model's context — see
+[token accounting](/design/token-accounting.md). It comes from the
+persisted summary: no payload is read. `GET /api/events/{id}` does not
+carry it: the detail has the payload, `usage.iterations` included.
 
 The data comes from the [SQLite schema](/interfaces/sqlite-schema.md);
 the equivalent live channel is the [WebSocket](/interfaces/websocket.md).
