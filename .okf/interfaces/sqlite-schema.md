@@ -139,6 +139,46 @@ on a copy of the live DB (155 MB, 471 round trips): ~2 s, 0 rows where
 `cache_write_tokens != 5m + 1h`. NULL is preserved as "tier unknown" —
 never flattened to 0 — see [token accounting](/design/token-accounting.md).
 
+# Compaction-call migration
+
+`_migrate_compaction_calls_locked` (same startup, same pattern, run
+**before** the service-label one so the sessions it empties are not
+relabelled first) brings the history in line with what the
+[Correlator](/design/correlation.md) now does live: a compaction call
+recorded in a synthetic `service`/`servizio` child is moved to its parent
+(`session_id`, `subkind='compaction'`, `turn_index` = the latest turn the
+parent had reached at that `ts_start` — the `PreCompact`'s own turn), the
+calls that already sat on the real session are flagged in place, and the
+synthetic sessions left with no events (and no children) are deleted.
+`event_summaries` is keyed by `event_id`, so a moved event keeps its
+summary and nothing is orphaned.
+
+- **`dedup_key` is recomputed** for every touched row: the key includes
+  `session_id` and `subkind`, and a re-ingest of the same call through
+  today's correlation must collide with the migrated row instead of
+  duplicating it. If the new key already exists the candidate is that very
+  duplicate: it is removed with its summary, logged as a warning (0 on the
+  live copy).
+- **Candidates are chosen on light columns only**: (A) unflagged round
+  trips of `syn-` sessions that have a parent and a generic title
+  (`service`, `servizio`, or `compaction`), (B) unflagged round trips of a
+  session between a `PreCompact` hook and the following `SessionStart`
+  (or 900 s). Only those payloads are then read, one at a time, with a
+  substring test (`AgentRuntime.compaction_hint`) before any JSON parsing;
+  `is_compaction` has the last word. A first version put `json_valid` /
+  `instr(payload, …)` in the candidate query: SQLite drove it from
+  `idx_events_kind` and evaluated them on **every** round trip before the
+  joins — measured ~10 s at every start, idempotent runs included.
+- Measured on a `.backup` copy of the live DB (954 MB, 2485 events,
+  2026-09-21): first run **0.40 s** — 2 calls moved (events 1911, 2395),
+  2 flagged in place (3539 HTTP 400 and its retry 3540), 2 `syn-` sessions
+  removed, 0 duplicates; second and third run **0.13–0.16 s**, nothing
+  touched. What is left to re-examine at each start is the unrecognized
+  generic service traffic (11 round trips, ~12 MB), as for the labels.
+- Skipped entirely by a runtime with no `compaction_hint` (opencode).
+- Not covered: a compaction call in a synthetic session **without** a
+  parent (no hooks at the time) stays where it is, unflagged.
+
 # Key Store methods
 
 - `upsert_session` — merges `started_at=min`/`ended_at=max`, COALESCE on

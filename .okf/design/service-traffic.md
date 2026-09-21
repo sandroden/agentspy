@@ -99,6 +99,13 @@ idempotent, guarded by `json_valid(payload)`, restricted to sessions still
 carrying a generic title. Generic means `service` **or** `servizio`: the label
 was written in Italian before the UI was translated and a live DB holds both.
 
+The compaction calls are not relabelled but **moved**: a migration of
+their own (`_migrate_compaction_calls_locked`, see
+[SQLite schema](/interfaces/sqlite-schema.md)) runs first and puts them on
+the session they compact, deleting the synthetic session it empties. The
+`compaction` label is therefore left to the calls that cannot be moved
+(the parent is not a row of `sessions`) and to the live edge case above.
+
 Measured on a copy of a real DB (155 MB, 2026-07-28): 0.6 s, 12 of 15 service
 sessions relabelled (8 `title`, 3 `security 2`, 1 `quota`), the other 3
 left generic because they are the unrecognizable case above. Sessions with a

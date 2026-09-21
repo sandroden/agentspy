@@ -99,6 +99,9 @@ class ClaudeCodeRuntime(AgentRuntime):
     hook_subagent_start = "SubagentStart"
     hook_subagent_stop = "SubagentStop"
     hook_stop = "Stop"
+    hook_session_start = "SessionStart"
+    hook_pre_compact = "PreCompact"
+    compaction_hint = _COMPACTION_TASK
 
     # The tool_use id of the API conversation travels in the params._meta of
     # the JSON-RPC tools/call towards the MCP servers.

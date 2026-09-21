@@ -737,3 +737,225 @@ def test_count_stale_summaries_and_the_check_command(tmp_path, capsys):
 
     assert main(["--db", str(db), "-q"]) == 0
     assert count_stale_summaries(db) == 0
+
+
+# -- compaction calls: backfill of the history --------------------------------
+
+_COMPACT_PROMPT = (
+    "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n"
+    "Your task is to create a detailed summary of the conversation so far, …"
+)
+
+
+def _compaction_payload(last_text="tool output", *, instruction_last=True):
+    """A compaction request as recorded; with ``instruction_last=False`` the
+    instruction is only quoted in an OLDER message (not a compaction)."""
+    messages = [
+        {"role": "user", "content": "first prompt"},
+        {"role": "assistant", "content": "…"},
+        {
+            "role": "user",
+            "content": [{"type": "text", "text": last_text}, {"type": "text", "text": _COMPACT_PROMPT}],
+        },
+    ]
+    if not instruction_last:
+        messages += [{"role": "assistant", "content": "…"}, {"role": "user", "content": "and now?"}]
+    return {"request": {"body": {"system": "sys", "messages": messages}}, "response": {}}
+
+
+def _hook(store, session_id, name, turn, ts):
+    store.insert_event(
+        session_id=session_id, kind="hook", subkind=name, turn_index=turn, ts_start=ts, ts_end=ts,
+        payload={"session_id": session_id, "hook_event_name": name},
+    )
+
+
+def _event_row(store, event_id):
+    return store._conn.execute(
+        "SELECT session_id, subkind, turn_index, dedup_key, payload, ts_start, ts_end"
+        " FROM events WHERE id=?", (event_id,),
+    ).fetchone()
+
+
+def _rerun_compaction_migration(store):
+    with store._lock:
+        counts = store._migrate_compaction_calls_locked()
+        store._conn.commit()
+    return counts
+
+
+def test_compaction_migration_moves_the_call_to_the_main_line(tmp_path):
+    """As recorded before the rule: the call alone in a synthetic `servizio`
+    child. After the migration it is a round trip of the parent, in the turn
+    the parent was in, with its summary; the emptied child is gone."""
+    from agentspy_server.store import _dedup_key
+
+    path = tmp_path / "compact1.db"
+    store = Store(path)
+    store.upsert_session("real-1", started_at=1.0, ended_at=50.0)
+    store.upsert_session("syn-aaa", title="servizio", parent_session_id="real-1", started_at=12.0)
+    _hook(store, "real-1", "UserPromptSubmit", 2, 5.0)
+    _hook(store, "real-1", "UserPromptSubmit", 3, 10.0)
+    _hook(store, "real-1", "PreCompact", 3, 11.0)
+    _hook(store, "real-1", "UserPromptSubmit", 4, 40.0)
+    event_id = store.insert_event(
+        session_id="syn-aaa", kind="round_trip", turn_index=0, ts_start=12.0, ts_end=20.0,
+        status=200, input_tokens=90, payload=_compaction_payload(),
+    )
+    store.close()
+
+    store = Store(path)  # the migration runs at startup
+    row = _event_row(store, event_id)
+    assert (row["session_id"], row["subkind"], row["turn_index"]) == ("real-1", "compaction", 3)
+    assert row["dedup_key"] == _dedup_key(
+        "real-1", "round_trip", "compaction", row["ts_start"], row["ts_end"], row["payload"]
+    )
+    assert [s["id"] for s in store.get_sessions()] == ["real-1"]
+    moved = next(e for e in store.get_session_events("real-1") if e["id"] == event_id)
+    assert moved["usage"]["input_tokens"] == 90
+    assert [s["subkind"] for s in store.get_session_stats("real-1")] == ["compaction"]
+
+    # idempotent: nothing is a candidate any more
+    assert not any(_rerun_compaction_migration(store).values())
+    store.close()
+
+
+def test_compaction_migration_flags_the_calls_already_on_the_real_session(tmp_path):
+    """A /compact lands on the real session through the prompt binding: a
+    rejected attempt and its retry, between PreCompact and SessionStart. They
+    are flagged where they are; the round trips around them are not."""
+    path = tmp_path / "compact2.db"
+    store = Store(path)
+    store.upsert_session("real-1", started_at=1.0)
+    _hook(store, "real-1", "UserPromptSubmit", 17, 5.0)
+    before = store.insert_event(
+        session_id="real-1", kind="round_trip", turn_index=17, ts_start=6.0, ts_end=7.0,
+        payload=_compaction_payload(instruction_last=False),
+    )
+    _hook(store, "real-1", "PreCompact", 17, 10.0)
+    failed = store.insert_event(
+        session_id="real-1", kind="round_trip", turn_index=17, ts_start=11.0, ts_end=12.0,
+        status=400, payload=_compaction_payload("one more question"),
+    )
+    retry = store.insert_event(
+        session_id="real-1", kind="round_trip", turn_index=17, ts_start=12.5, ts_end=20.0,
+        status=200, payload=_compaction_payload("one more question"),
+    )
+    _hook(store, "real-1", "SessionStart", 17, 21.0)
+    after = store.insert_event(
+        session_id="real-1", kind="round_trip", turn_index=17, ts_start=22.0, ts_end=23.0,
+        payload=_compaction_payload(),  # outside the window: never a candidate
+    )
+    store.close()
+
+    store = Store(path)
+    assert [_event_row(store, i)["subkind"] for i in (before, failed, retry, after)] == [
+        None, "compaction", "compaction", None,
+    ]
+    assert _event_row(store, retry)["turn_index"] == 17
+    assert not any(_rerun_compaction_migration(store).values())
+    store.close()
+
+
+def test_compaction_migration_leaves_everything_else_alone(tmp_path):
+    """The hint in the payload is only a prefilter: a conversation quoting the
+    instruction is not a compaction; a recognized service session is never
+    opened; a synthetic session that still has events survives the move."""
+    path = tmp_path / "compact3.db"
+    store = Store(path)
+    store.upsert_session("real-1", started_at=1.0)
+    _hook(store, "real-1", "SessionStart", 0, 1.0)
+    store.upsert_session("syn-quote", title="service", parent_session_id="real-1")
+    quoting = store.insert_event(
+        session_id="syn-quote", kind="round_trip", turn_index=0, ts_start=2.0, ts_end=3.0,
+        payload=_compaction_payload(instruction_last=False),
+    )
+    store.upsert_session("syn-sugg", title="suggestions", parent_session_id="real-1")
+    labelled = store.insert_event(
+        session_id="syn-sugg", kind="round_trip", turn_index=0, ts_start=4.0, ts_end=5.0,
+        payload=_compaction_payload(),
+    )
+    store.upsert_session("syn-orphan", title="service")  # no parent to move it to
+    orphan = store.insert_event(
+        session_id="syn-orphan", kind="round_trip", turn_index=0, ts_start=6.0, ts_end=7.0,
+        payload=_compaction_payload(),
+    )
+    store.upsert_session("syn-mixed", title="service", parent_session_id="real-1")
+    mixed_call = store.insert_event(
+        session_id="syn-mixed", kind="round_trip", turn_index=0, ts_start=8.0, ts_end=9.0,
+        payload=_compaction_payload(),
+    )
+    store.insert_event(
+        session_id="syn-mixed", kind="round_trip", turn_index=0, ts_start=9.5, ts_end=9.9,
+        payload={"request": {"body": {"messages": [{"role": "user", "content": "hi"}]}}, "response": {}},
+    )
+    broken = store.insert_event(
+        session_id="syn-quote", kind="round_trip", turn_index=0, ts_start=10.0, ts_end=11.0,
+        payload=None,
+    )
+    store._conn.execute(
+        "UPDATE events SET payload=? WHERE id=?", ("{not json: " + _COMPACT_PROMPT, broken)
+    )
+    store._conn.commit()
+    store.close()
+
+    store = Store(path)
+    assert _event_row(store, quoting)["session_id"] == "syn-quote"
+    assert _event_row(store, quoting)["subkind"] is None
+    assert _event_row(store, labelled)["session_id"] == "syn-sugg"
+    assert _event_row(store, orphan)["session_id"] == "syn-orphan"
+    assert _event_row(store, broken)["subkind"] is None
+    # turn 0: the parent had not opened a turn yet
+    row = _event_row(store, mixed_call)
+    assert (row["session_id"], row["subkind"], row["turn_index"]) == ("real-1", "compaction", 0)
+    ids = {s["id"] for s in store.get_sessions()}
+    assert ids == {"real-1", "syn-quote", "syn-sugg", "syn-orphan", "syn-mixed"}
+    store.close()
+
+
+def test_compaction_migration_drops_a_copy_already_on_the_main_line(tmp_path):
+    """The recomputed dedup key is the one a re-ingest through today's
+    correlation would produce: if that row already exists, the synthetic one is
+    its byte-identical copy and must not be counted twice."""
+    path = tmp_path / "compact4.db"
+    store = Store(path)
+    store.upsert_session("real-1", started_at=1.0)
+    store.upsert_session("syn-aaa", title="service", parent_session_id="real-1")
+    payload = _compaction_payload()
+    kept = store.insert_event(
+        session_id="real-1", kind="round_trip", subkind="compaction", turn_index=3,
+        ts_start=12.0, ts_end=20.0, input_tokens=90, payload=payload,
+    )
+    copy = store.insert_event(
+        session_id="syn-aaa", kind="round_trip", turn_index=0,
+        ts_start=12.0, ts_end=20.0, input_tokens=90, payload=payload,
+    )
+    assert copy != kept
+    store.close()
+
+    store = Store(path)
+    assert _event_row(store, copy) is None
+    assert store._conn.execute(
+        "SELECT COUNT(*) FROM event_summaries WHERE event_id=?", (copy,)
+    ).fetchone()[0] == 0
+    assert [s["id"] for s in store.get_sessions()] == ["real-1"]
+    assert store.get_sessions("real-1")[0]["usage"]["input_tokens"] == 90
+    store.close()
+
+
+def test_compaction_migration_is_skipped_by_a_runtime_without_the_notion(tmp_path):
+    from agentspy_server.runtimes.opencode import OpencodeRuntime
+
+    path = tmp_path / "compact5.db"
+    store = Store(path)
+    store.upsert_session("real-1", started_at=1.0)
+    store.upsert_session("syn-aaa", title="service", parent_session_id="real-1")
+    event_id = store.insert_event(
+        session_id="syn-aaa", kind="round_trip", ts_start=12.0, ts_end=20.0,
+        payload=_compaction_payload(),
+    )
+    store.close()
+
+    store = Store(path, runtime=OpencodeRuntime())
+    assert _event_row(store, event_id)["session_id"] == "syn-aaa"
+    store.close()

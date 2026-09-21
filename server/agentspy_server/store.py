@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .correlate import fingerprint, fingerprint_inputs
+from .correlate import COMPACTION_SUBKIND, fingerprint, fingerprint_inputs
 from .runtimes import AgentRuntime, get_runtime
 
 logger = logging.getLogger(__name__)
@@ -315,6 +315,8 @@ class Store:
                 pass
             self._migrate_dedup_key_locked()
             self._migrate_cache_tiers_locked()
+            # before the labels: the sessions it empties need no relabelling
+            self._migrate_compaction_calls_locked()
             self._migrate_service_labels_locked()
             self._conn.commit()
         # The DB can contain prompts/responses in clear text: we restrict the
@@ -408,6 +410,151 @@ class Store:
         )
         if cur.rowcount:
             logger.info("agentspy: cache tier migration: %d round trips updated", cur.rowcount)
+
+    # A PreCompact with no SessionStart after it (compaction interrupted, or
+    # still running when the DB was copied): how long after the hook a round
+    # trip can still be its compaction call. Measured calls last 95-170 s.
+    _COMPACTION_WINDOW_S = 900
+
+    def _migrate_compaction_calls_locked(self) -> dict[str, int]:
+        """Puts the compaction calls already recorded on the main line, lock
+        already taken. What ``Correlator.correlate_round_trip`` now does live:
+        the call sits on the session it compacts, flagged
+        ``subkind='compaction'``; before, its changed `system` sent it to a
+        synthetic service child, and where it landed was incidental.
+
+        Same pattern as the other migrations: no schema change, nothing
+        invented (the summary instruction has always been in the request),
+        idempotent because a handled row has a ``subkind`` and is never a
+        candidate again. The candidates are narrowed on light columns, so a
+        later start costs next to nothing:
+
+        A. round trips of a synthetic session nested under a parent and still
+           carrying a generic title (or ``compaction``: what the labels
+           migration calls it) — the recognized service sessions, hundreds of
+           round trips, are never opened;
+        B. round trips of a real session between a ``PreCompact`` hook and the
+           ``SessionStart`` that follows it: the calls that landed there
+           through the prompt binding, to be flagged where they are.
+
+        Only those few payloads are then read, one at a time: a substring test
+        (``AgentRuntime.compaction_hint``) spares the JSON parsing of the other
+        service calls, and the runtime's own recognizer has the last word.
+
+        A moved row takes the parent's turn at that moment (the latest turn the
+        parent had reached, which is the PreCompact's own) and a recomputed
+        ``dedup_key``: the key includes session and subkind, and a re-ingest of
+        the same call through today's correlation must collide with this row,
+        not duplicate it. Should the new key already exist — that very
+        duplicate — the candidate is the copy and is removed, loudly. The
+        summaries are keyed by event id and follow the row. Synthetic sessions
+        left without events are deleted.
+        """
+        counts = {"moved": 0, "flagged": 0, "duplicates": 0, "sessions_removed": 0}
+        runtime = self.runtime
+        hint = runtime.compaction_hint
+        if not hint:
+            return counts  # a runtime without a compaction call
+
+        # Candidates on LIGHT columns only. A payload condition here (json_valid,
+        # instr) would be evaluated by SQLite on every round trip of the DB
+        # before the joins narrow them down — measured on a 950 MB copy: ~10 s at
+        # EVERY start, against a few ms this way.
+        unflagged = " AND e.kind = 'round_trip' AND e.subkind IS NULL AND e.payload IS NOT NULL"
+        candidates = self._conn.execute(
+            "SELECT e.id FROM events e JOIN sessions s ON s.id = e.session_id"
+            " WHERE s.id LIKE 'syn-%' AND s.parent_session_id IS NOT NULL"
+            "  AND (s.title IS NULL OR s.title IN ('service', 'servizio', ?))" + unflagged,
+            (COMPACTION_SUBKIND,),
+        ).fetchall()
+        if runtime.hook_pre_compact:
+            candidates += self._conn.execute(
+                "SELECT DISTINCT e.id FROM events h JOIN events e ON e.session_id = h.session_id"
+                " WHERE h.kind = 'hook' AND h.subkind = ? AND e.ts_start >= h.ts_start"
+                "  AND e.ts_start <= COALESCE("
+                "   (SELECT MIN(n.ts_start) FROM events n WHERE n.session_id = h.session_id"
+                "     AND n.kind = 'hook' AND n.subkind = ? AND n.ts_start > h.ts_start),"
+                "   h.ts_start + ?)" + unflagged,
+                (runtime.hook_pre_compact, runtime.hook_session_start, self._COMPACTION_WINDOW_S),
+            ).fetchall()
+
+        emptied: set[str] = set()
+        for event_id in sorted({r["id"] for r in candidates}):
+            # one payload at a time: a compaction call carries a whole conversation
+            row = self._conn.execute(
+                "SELECT e.session_id, e.ts_start, e.ts_end, e.payload, p.id AS parent_id"
+                " FROM events e LEFT JOIN sessions s ON s.id = e.session_id"
+                " LEFT JOIN sessions p ON p.id = s.parent_session_id AND s.id LIKE 'syn-%'"
+                " WHERE e.id = ?",
+                (event_id,),
+            ).fetchone()
+            if hint not in row["payload"]:
+                continue  # cheap prefilter: no JSON parsing for the other service calls
+            try:
+                request_body = (json.loads(row["payload"]).get("request") or {}).get("body")
+            except (ValueError, AttributeError):
+                continue
+            if not runtime.is_compaction(request_body):
+                continue  # the hint alone: e.g. a conversation quoting the instruction
+
+            old_session, new_session = row["session_id"], row["parent_id"] or row["session_id"]
+            key = _dedup_key(
+                new_session, "round_trip", COMPACTION_SUBKIND,
+                row["ts_start"], row["ts_end"], row["payload"],
+            )
+            if self._conn.execute(
+                "SELECT 1 FROM events WHERE dedup_key = ? AND id != ?", (key, event_id)
+            ).fetchone():
+                self._conn.execute("DELETE FROM event_summaries WHERE event_id = ?", (event_id,))
+                self._conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+                counts["duplicates"] += 1
+            elif new_session == old_session:
+                self._conn.execute(
+                    "UPDATE events SET subkind = ?, dedup_key = ? WHERE id = ?",
+                    (COMPACTION_SUBKIND, key, event_id),
+                )
+                counts["flagged"] += 1
+                continue
+            else:
+                self._conn.execute(
+                    "UPDATE events SET session_id = ?, subkind = ?, dedup_key = ?,"
+                    " turn_index = COALESCE("
+                    "  (SELECT t.turn_index FROM events t WHERE t.session_id = ?"
+                    "    AND t.ts_start <= ? AND t.turn_index IS NOT NULL"
+                    "    ORDER BY t.ts_start DESC, t.id DESC LIMIT 1), turn_index)"
+                    " WHERE id = ?",
+                    (new_session, COMPACTION_SUBKIND, key, new_session, row["ts_start"], event_id),
+                )
+                # the parent's span covers the call it now owns
+                self._conn.execute(
+                    "UPDATE sessions SET started_at = MIN(COALESCE(started_at, ?), ?),"
+                    " ended_at = MAX(COALESCE(ended_at, ?), ?) WHERE id = ?",
+                    (row["ts_start"], row["ts_start"], row["ts_end"], row["ts_end"], new_session),
+                )
+                counts["moved"] += 1
+            emptied.add(old_session)
+
+        for session_id in emptied:
+            cur = self._conn.execute(
+                "DELETE FROM sessions WHERE id = ? AND id LIKE 'syn-%'"
+                " AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = ?)"
+                " AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.parent_session_id = ?)",
+                (session_id, session_id, session_id),
+            )
+            counts["sessions_removed"] += cur.rowcount
+
+        if counts["duplicates"]:
+            logger.warning(
+                "agentspy: compaction migration: removed %d compaction calls already present,"
+                " byte-identical, on the session they compact", counts["duplicates"],
+            )
+        if any(counts.values()):
+            logger.info(
+                "agentspy: compaction migration: %(moved)d calls moved to the main line,"
+                " %(flagged)d flagged in place, %(sessions_removed)d empty synthetic"
+                " sessions removed", counts,
+            )
+        return counts
 
     def _migrate_service_labels_locked(self) -> None:
         """Relabels the service sessions already recorded, lock already taken.

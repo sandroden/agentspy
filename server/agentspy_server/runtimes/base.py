@@ -45,6 +45,12 @@ class AgentRuntime(ABC):
     hook_subagent_start: str = ""  # opens a child session (marker on the parent)
     hook_subagent_stop: str = ""  # closes the child session (marker on the parent)
     hook_stop: str = ""  # closes the main session
+    hook_session_start: str = ""  # opens the session — and reopens it after a compaction
+    hook_pre_compact: str = ""  # announces the compaction call
+    # Plain substring every compaction request carries (see ``is_compaction``):
+    # lets the store prefilter stored payloads without parsing them.
+    # Empty = the runtime has no compaction call.
+    compaction_hint: str = ""
     # Key with which the runtime passes the tool_use id inside the JSON-RPC tools/call.
     mcp_tool_use_id_key: str = ""
     # Prefix of the reminder blocks the runtime puts alongside the user prompt.

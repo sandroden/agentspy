@@ -51,7 +51,8 @@ field.
 
 `AgentRuntime` (runtimes/base.py): a declarative vocabulary
 (`session_id_header`, `hook_user_prompt`, `hook_pre/post_tool_use`,
-`hook_subagent_start/stop`, `hook_stop`, `mcp_tool_use_id_key`,
+`hook_subagent_start/stop`, `hook_stop`, `hook_session_start`,
+`hook_pre_compact`, `compaction_hint`, `mcp_tool_use_id_key`,
 `system_reminder_prefix`) + derived helpers (`is_session_end`,
 `is_subagent_hook`, `is_tool_call_hook`, `tool_use_id_from_mcp_meta`,
 `is_system_reminder`) + abstract parsers (`last_user_message`,

@@ -57,7 +57,9 @@ rules, in order of strength:
    the `syn-` nesting), attributes the round trip to that session, in its
    current turn (the compaction follows the `UserPromptSubmit`, so that is
    its turn). The event is flagged `subkind='compaction'`
-   ([schema](/interfaces/sqlite-schema.md)) wherever it lands.
+   ([schema](/interfaces/sqlite-schema.md)) wherever it lands. The
+   round trips recorded before this rule are brought in line by a startup
+   migration of the store (same concept, "Compaction-call migration").
 
    Three choices worth keeping:
    - **Stateless recognition**, from the request alone. A
