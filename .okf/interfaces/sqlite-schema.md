@@ -143,7 +143,9 @@ never flattened to 0 — see [token accounting](/design/token-accounting.md).
   WebSocket broadcast instead of re-reading the whole session.
 - `get_session_events` / `get_session_stats` — light columns + summary,
   never the payload; `get_event` / `get_artifact_content` — the payload,
-  on a click. They feed the [REST API](/interfaces/rest-api.md).
+  on a click. They feed the [REST API](/interfaces/rest-api.md). The stats
+  items carry the `status` column too: a failed call (HTTP >= 400) has
+  NULL token columns, and the status is what tells it from an empty context.
 - `delete_sessions` also removes the summaries of the deleted events.
 
 The DB and the logs stay outside the repository.

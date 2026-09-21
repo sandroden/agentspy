@@ -91,6 +91,18 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   round trips. It used to fetch every session in the store on open (one
   request, and one server-side payload re-read, per session) — the
   dashboard must never fan out over the whole store.
+  **Failed round trips are not data points**: a call the API rejected
+  (`status` >= 400 in the stats, e.g. a burst of 529 overloaded) carries no
+  usage, and plotted at 0 tokens it read as a context collapse. It keeps
+  its slot on the X axis (indexes stay aligned with the timeline) but
+  `ContextChart` draws it as an amber × (`--c-tool`, not the red of the
+  limit line) hanging at the last known context height, with the HTTP
+  status in the tooltip and the same click-to-timeline; the line is one
+  polyline per run of successful round trips, so it never dives through a
+  failure. `CompositionChart` does the same with its stacked area (a gap +
+  ×). `CumulativeChart` is untouched on purpose: a failed call adds 0 to
+  the integral, and a flat step is the truth. Pure logic in
+  `utils/roundTrips.ts`.
   The chart panels render on **dark cards** in both themes (the palette
   tokens are redefined on the container, so the SVG internals — grid,
   ticks, text, legends — adapt). Clicking a point on a chart **takes you
@@ -182,6 +194,10 @@ selection/links.
 - `utils/playhead.ts` — `statsUpTo()` / `statsForEvent()`: the round trips
   up to the player's timestamp, and the one under the cursor. Pure
   functions (unit-tested) so the cut has one definition.
+- `utils/roundTrips.ts` — `isFailedRoundTrip()` / `okRuns()` /
+  `anchorIndex()`: which round trips failed (HTTP >= 400), the runs of
+  successful ones a chart line is split into, and the successful neighbour
+  an error mark hangs from (unit-tested).
 - `utils/recentSessions.ts` — `touchRecent()` / `comparableRecent()` /
   `parseCompareCount()`: the most-recently-visited list behind the
   dashboard's "compare" (unit-tested).

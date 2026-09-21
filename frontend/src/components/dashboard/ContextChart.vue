@@ -8,12 +8,17 @@
  * squash the featured one. Green markers on round trips triggered by a user
  * prompt (featured only). Clicking a point jumps to the Timeline, paused on
  * that exact round trip.
+ *
+ * A failed round trip (HTTP >= 400, no usage) keeps its slot on the X axis but
+ * is not a point at 0 tokens: it is an amber × hanging at the last known
+ * context height, and the line breaks around it (see utils/roundTrips).
  */
 import { computed, ref } from 'vue'
 import type { Session, StatsItem } from '../../types'
 import { useElementWidth } from '../../composables/useElementSize'
 import { formatTokens } from '../../utils/format'
 import { contextSizeFor } from '../../utils/contextGauge'
+import { anchorIndex, isFailedRoundTrip, okRuns } from '../../utils/roundTrips'
 
 interface Series {
   session: Session
@@ -101,6 +106,9 @@ interface Point {
   turn: number | null
   eventId: number
   idx: number
+  /** HTTP status; `failed` = no usage, drawn as an error mark (y = last known context). */
+  status: number | null
+  failed: boolean
 }
 
 interface SeriesView {
@@ -111,7 +119,8 @@ interface SeriesView {
   strokeWidth: number
   opacity: number
   dash: string | undefined
-  polyline: string
+  /** one polyline per run of successful round trips: no line across a failed one. */
+  polylines: string[]
   points: Point[]
   /** highest context reached, for the legend. */
   peak: number
@@ -129,14 +138,22 @@ const seriesViews = computed<SeriesView[]>(() => {
       : s.subagent
         ? subagentPalette[subIdx++ % subagentPalette.length]
         : attenuatedPalette[attIdx++ % attenuatedPalette.length]
-    const points: Point[] = s.stats.map((item, idx) => ({
-      x: xFor(idx),
-      y: yFor(contextTokens(item)),
-      tokens: contextTokens(item),
-      turn: item.turn_index,
-      eventId: item.event_id,
-      idx,
-    }))
+    const points: Point[] = s.stats.map((item, idx) => {
+      const failed = isFailedRoundTrip(item)
+      // a failed call has no usage: hang its mark from the nearest real point
+      const anchor = failed ? anchorIndex(s.stats, idx) : idx
+      const tokens = anchor == null ? 0 : contextTokens(s.stats[anchor])
+      return {
+        x: xFor(idx),
+        y: yFor(tokens),
+        tokens,
+        turn: item.turn_index,
+        eventId: item.event_id,
+        idx,
+        status: item.status,
+        failed,
+      }
+    })
     return {
       id: s.session.id,
       title: (s.subagent ? '↳ ' : '') + (s.session.title || s.session.tag || s.session.id),
@@ -145,9 +162,11 @@ const seriesViews = computed<SeriesView[]>(() => {
       strokeWidth: featured ? 2.4 : 1.2,
       opacity: featured ? 1 : s.subagent ? 0.8 : 0.55,
       dash: s.subagent && !featured ? '5 4' : undefined,
-      polyline: points.map((p) => `${p.x},${p.y}`).join(' '),
+      polylines: okRuns(s.stats).map((run) =>
+        run.map((i) => `${points[i].x},${points[i].y}`).join(' ')
+      ),
       points,
-      peak: Math.max(0, ...points.map((p) => p.tokens)),
+      peak: Math.max(0, ...points.filter((p) => !p.failed).map((p) => p.tokens)),
     }
   })
   return views
@@ -186,9 +205,16 @@ const yTicks = computed(() => {
 const limitY = computed(() => yFor(CONTEXT_LIMIT.value))
 
 // -- tooltip -----------------------------------------------------------------
-const tooltip = ref<{ show: boolean; x: number; y: number; title: string; turn: number | null; tokens: number }>(
-  { show: false, x: 0, y: 0, title: '', turn: null, tokens: 0 }
-)
+const tooltip = ref<{
+  show: boolean
+  x: number
+  y: number
+  title: string
+  turn: number | null
+  tokens: number
+  /** HTTP status of a failed round trip, null for a normal point. */
+  failedStatus: number | null
+}>({ show: false, x: 0, y: 0, title: '', turn: null, tokens: 0, failedStatus: null })
 
 function onHover(view: SeriesView, p: Point) {
   tooltip.value = {
@@ -198,6 +224,7 @@ function onHover(view: SeriesView, p: Point) {
     title: view.title,
     turn: p.turn,
     tokens: p.tokens,
+    failedStatus: p.failed ? p.status : null,
   }
 }
 
@@ -257,34 +284,50 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
           class="prompt-marker"
         />
 
-        <!-- one polyline per session, featured drawn last (on top) -->
-        <polyline
-          v-for="v in drawOrder"
-          :key="v.id"
-          :points="v.polyline"
-          fill="none"
-          :stroke="v.color"
-          :stroke-width="v.strokeWidth"
-          :opacity="v.opacity"
-          :stroke-dasharray="v.dash"
-          stroke-linejoin="round"
-        />
-
-        <!-- interactive points -->
-        <template v-for="v in drawOrder" :key="'pts' + v.id">
-          <circle
-            v-for="p in v.points"
-            :key="v.id + '-' + p.idx"
-            :cx="p.x"
-            :cy="p.y"
-            :r="v.featured ? 3.2 : 2.2"
-            :fill="v.color"
+        <!-- one line per session, featured drawn last (on top); a polyline per
+             run of successful round trips, so it never crosses a failed one -->
+        <template v-for="v in drawOrder" :key="v.id">
+          <polyline
+            v-for="(pl, i) in v.polylines"
+            :key="v.id + '-run' + i"
+            :points="pl"
+            fill="none"
+            :stroke="v.color"
+            :stroke-width="v.strokeWidth"
             :opacity="v.opacity"
-            class="point"
-            @mouseenter="onHover(v, p)"
-            @mouseleave="onLeave"
-            @click="emit('jump', v.id, p.eventId)"
+            :stroke-dasharray="v.dash"
+            stroke-linejoin="round"
           />
+        </template>
+
+        <!-- interactive points; failed round trips as an × error mark -->
+        <template v-for="v in drawOrder" :key="'pts' + v.id">
+          <template v-for="p in v.points" :key="v.id + '-' + p.idx">
+            <g
+              v-if="p.failed"
+              :transform="`translate(${p.x},${p.y})`"
+              :opacity="v.opacity"
+              class="point error-mark"
+              @mouseenter="onHover(v, p)"
+              @mouseleave="onLeave"
+              @click="emit('jump', v.id, p.eventId)"
+            >
+              <circle r="6" class="error-hit" />
+              <path :d="v.featured ? 'M-3,-3 L3,3 M-3,3 L3,-3' : 'M-2.2,-2.2 L2.2,2.2 M-2.2,2.2 L2.2,-2.2'" />
+            </g>
+            <circle
+              v-else
+              :cx="p.x"
+              :cy="p.y"
+              :r="v.featured ? 3.2 : 2.2"
+              :fill="v.color"
+              :opacity="v.opacity"
+              class="point"
+              @mouseenter="onHover(v, p)"
+              @mouseleave="onLeave"
+              @click="emit('jump', v.id, p.eventId)"
+            />
+          </template>
         </template>
       </svg>
 
@@ -302,7 +345,11 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
       >
         <strong>{{ tooltip.title }}</strong>
         <span>turn {{ tooltip.turn ?? '—' }}</span>
-        <span>{{ formatTokens(tooltip.tokens) }} tokens in context</span>
+        <template v-if="tooltip.failedStatus != null">
+          <span class="tooltip-error">HTTP {{ tooltip.failedStatus }} · call failed, no usage</span>
+          <span>last known context {{ formatTokens(tooltip.tokens) }}</span>
+        </template>
+        <span v-else>{{ formatTokens(tooltip.tokens) }} tokens in context</span>
       </div>
     </template>
   </div>
@@ -398,6 +445,23 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
   stroke-width: 1.5;
 }
 
+/* failed round trip: amber, not the red of the context-window limit */
+.error-mark path {
+  stroke: var(--c-tool);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.error-mark:hover path {
+  stroke-width: 2.4;
+}
+
+.error-hit {
+  fill: transparent;
+  stroke: none;
+}
+
 .tooltip {
   position: absolute;
   transform: translate(-50%, calc(-100% - 10px));
@@ -417,5 +481,9 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
 
 .tooltip strong {
   color: var(--text);
+}
+
+.tooltip-error {
+  color: var(--c-tool);
 }
 </style>

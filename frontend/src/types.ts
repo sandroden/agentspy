@@ -156,6 +156,8 @@ export interface StatsItem {
   ttfb_s: number | null
   duration_s: number | null
   model: string | null
+  /** HTTP status of the call; >= 400 = failed, no usage (see utils/roundTrips). */
+  status: number | null
   input_tokens: number
   output_tokens: number
   cache_read_tokens: number

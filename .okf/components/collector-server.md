@@ -35,7 +35,7 @@ the Correlator's rehydration window at startup, see
 | `runtimes/` | [Agent runtime layer](/design/adapter-layers.md): `base.py` (`AgentRuntime`) + `claude_code.py` (hook vocabulary, session header, tool hints, slash-commands) + `claude_code_artifacts.py` (formerly `context_artifacts.py`). Registry via `get_runtime()`. |
 | `correlate.py` | Assigns round trips to sessions/turns/subagents — the most delicate part; the Claude Code vocabulary comes from the runtime. See [correlation](/design/correlation.md). |
 | `ingest.py` | `POST /ingest/hook` and `POST /ingest/mcp`. See [ingest API](/interfaces/ingest-api.md). |
-| `store.py` | SQLite WAL, single locked connection, calls dispatched to threads; snippet/hint via runtime. See [schema](/interfaces/sqlite-schema.md). |
+| `store.py` | SQLite WAL, single locked connection, calls dispatched to threads; snippet/hint via runtime. The per-round-trip stats carry the HTTP `status` (a light column), so the UI can tell a failed call from an empty context. See [schema](/interfaces/sqlite-schema.md). |
 | `backfill.py` | `agentspy-backfill [--db PATH]`: builds the missing/outdated [event summaries](/interfaces/sqlite-schema.md) of a whole DB (otherwise built lazily on first read). `--check` only reports (read-only, silent when nothing is stale): `just up` runs it after the start, so whoever upgrades from a version without summaries gets the count and the command. |
 | `api.py` | Read-only REST. See [REST API](/interfaces/rest-api.md). |
 | `ws.py` | `ConnectionManager` for broadcast. See [WebSocket](/interfaces/websocket.md). |

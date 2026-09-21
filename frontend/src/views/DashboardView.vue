@@ -245,6 +245,8 @@ function scrollToSubagents() {
               How many tokens travel on each call. The solid line is the featured session (dashed =
               a sub-agent it spawned); the green markers are round trips opened by one
               of your prompts. The red line is the featured model's context window (200k or 1M).
+              An amber × is a call the API rejected (e.g. 529 overloaded): it carries no usage, so
+              it sits at the last known context instead of reading as a drop to zero.
             </p>
           </div>
           <ContextChart
@@ -260,7 +262,8 @@ function scrollToSubagents() {
             <h2>What the context is made of</h2>
             <p class="panel-sub">
               The same spend broken down: cache re-read (cold), cache written, new text and output.
-              Cache is what makes long round trips sustainable.
+              Cache is what makes long round trips sustainable. Failed calls (amber ×) are a gap,
+              not an empty context.
             </p>
           </div>
           <CompositionChart :stats="featuredStats" :session-id="featuredId" @jump="jumpToEvent" />

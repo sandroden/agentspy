@@ -10,6 +10,7 @@ function rt(event_id: number, ts_start: number): StatsItem {
     ttfb_s: null,
     duration_s: null,
     model: 'claude-opus-4-8',
+    status: 200,
     input_tokens: 0,
     output_tokens: 0,
     cache_read_tokens: 0,

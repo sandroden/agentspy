@@ -185,6 +185,26 @@ def test_session_stats(tmp_path):
     assert stats[0]["system_chars"] == 100
     assert stats[0]["tools_chars"] == 200
     assert stats[0]["messages_chars"] == 30
+    assert stats[0]["status"] is None
+    store.close()
+
+
+def test_session_stats_carry_the_http_status(tmp_path):
+    """A failed call (529 overloaded) has no usage: the status is what lets the
+    charts tell it from a round trip with an empty context."""
+    store = Store(tmp_path / "test4b.db")
+    store.upsert_session("s1", started_at=0.0, live=True)
+    store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=0, ts_start=0.0, ts_end=1.0,
+        status=200, input_tokens=10, output_tokens=4, payload={"request": {}, "response": {}},
+    )
+    store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=1, ts_start=2.0, ts_end=3.0,
+        status=529, payload={"request": {}, "response": {}},
+    )
+    stats = store.get_session_stats("s1")
+    assert [s["status"] for s in stats] == [200, 529]
+    assert stats[1]["input_tokens"] is None
     store.close()
 
 

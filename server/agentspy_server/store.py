@@ -971,6 +971,9 @@ class Store:
                     if (row["ts_end"] is not None and row["ts_start"] is not None)
                     else None,
                     "model": row["model"],
+                    # HTTP status: a failed call (4xx/5xx, e.g. 529 overloaded) has
+                    # no usage, and the charts must not read that as "0 tokens".
+                    "status": row["status"],
                     "input_tokens": row["input_tokens"],
                     "output_tokens": row["output_tokens"],
                     "cache_read_tokens": row["cache_read_tokens"],

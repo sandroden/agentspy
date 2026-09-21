@@ -6,12 +6,16 @@
  * differently (2×input vs 1.25×input) and Claude Code mixes them across a
  * session. Hover: tooltip with the breakdown; click: navigate to the session
  * and select the event.
+ *
+ * Failed round trips (HTTP >= 400, no usage) are a gap in the area with an
+ * amber × — not a collapse to 0 — as in ContextChart (see utils/roundTrips).
  */
 import { computed, ref } from 'vue'
 import type { StatsItem } from '../../types'
 import { useElementWidth } from '../../composables/useElementSize'
 import { cacheWriteTiers } from '../../utils/cache'
 import { formatTokens } from '../../utils/format'
+import { anchorIndex, isFailedRoundTrip, okRuns } from '../../utils/roundTrips'
 
 const props = defineProps<{
   stats: StatsItem[]
@@ -62,7 +66,9 @@ interface Column {
   bounds: number[] // 0 followed by the cumulative after each layer
 }
 
-const columns = computed<Column[]>(() => {
+/** One group of columns per run of successful round trips: the area stops
+ *  before a failed one and starts again after it. */
+const columnRuns = computed<Column[][]>(() => {
   const build = (i: number, x: number): Column => {
     const s = props.stats[i]
     const bounds = [0]
@@ -75,24 +81,38 @@ const columns = computed<Column[]>(() => {
   }
   if (props.stats.length === 1) {
     // Full-width flat band to make the single round trip visible.
-    return [
-      build(0, margin.left),
-      build(0, width.value - margin.right),
-    ]
+    return [[build(0, margin.left), build(0, width.value - margin.right)]]
   }
-  return props.stats.map((_, i) => build(i, xFor(i)))
+  return okRuns(props.stats).map((run) =>
+    // a successful round trip alone between two failed ones: a sliver, so it shows
+    run.length === 1
+      ? [build(run[0], xFor(run[0]) - 2), build(run[0], xFor(run[0]) + 2)]
+      : run.map((i) => build(i, xFor(i)))
+  )
 })
 
 const areaPaths = computed(() =>
   LAYERS.map((layer, li) => {
-    const cols = columns.value
-    if (cols.length === 0) return { color: layer.color, d: '' }
-    const top = cols.map((c) => `${c.x},${yFor(c.bounds[li + 1])}`)
-    const bottom = cols
-      .slice()
-      .reverse()
-      .map((c) => `${c.x},${yFor(c.bounds[li])}`)
-    return { color: layer.color, d: `M${top.join(' L')} L${bottom.join(' L')} Z` }
+    const d = columnRuns.value
+      .map((cols) => {
+        const top = cols.map((c) => `${c.x},${yFor(c.bounds[li + 1])}`)
+        const bottom = cols
+          .slice()
+          .reverse()
+          .map((c) => `${c.x},${yFor(c.bounds[li])}`)
+        return `M${top.join(' L')} L${bottom.join(' L')} Z`
+      })
+      .join(' ')
+    return { color: layer.color, d }
+  })
+)
+
+/** × marks of the failed round trips, at the height of the last known total. */
+const errorMarks = computed(() =>
+  props.stats.flatMap((item, i) => {
+    if (!isFailedRoundTrip(item)) return []
+    const anchor = anchorIndex(props.stats, i)
+    return [{ key: item.event_id, x: xFor(i), y: yFor(anchor == null ? 0 : total(props.stats[anchor])) }]
   })
 )
 
@@ -171,6 +191,14 @@ const hasData = computed(() => props.stats.length > 0)
           stroke="none"
         />
 
+        <path
+          v-for="m in errorMarks"
+          :key="'err' + m.key"
+          :transform="`translate(${m.x},${m.y})`"
+          d="M-3,-3 L3,3 M-3,3 L3,-3"
+          class="error-mark"
+        />
+
         <rect
           v-for="(h, i) in hits"
           :key="'hit' + i"
@@ -192,10 +220,15 @@ const hasData = computed(() => props.stats.length > 0)
         :style="{ left: tooltip.x + 'px' }"
       >
         <strong>turn {{ tooltip.item.turn_index ?? '—' }}</strong>
-        <span v-for="l in activeLayers" :key="l.key" class="row">
-          <i class="swatch" :style="{ backgroundColor: l.color }"></i>
-          {{ l.label }}: {{ formatTokens(l.value(tooltip.item)) }}
+        <span v-if="isFailedRoundTrip(tooltip.item)" class="tooltip-error">
+          HTTP {{ tooltip.item.status }} · call failed, no usage
         </span>
+        <template v-else>
+          <span v-for="l in activeLayers" :key="l.key" class="row">
+            <i class="swatch" :style="{ backgroundColor: l.color }"></i>
+            {{ l.label }}: {{ formatTokens(l.value(tooltip.item)) }}
+          </span>
+        </template>
       </div>
     </template>
   </div>
@@ -247,6 +280,14 @@ const hasData = computed(() => props.stats.length > 0)
   font-variant-numeric: tabular-nums;
 }
 
+/* failed round trip: same amber × as ContextChart */
+.error-mark {
+  stroke: var(--c-tool);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  fill: none;
+}
+
 .hit {
   cursor: pointer;
 }
@@ -275,6 +316,10 @@ const hasData = computed(() => props.stats.length > 0)
 
 .tooltip strong {
   color: var(--text);
+}
+
+.tooltip-error {
+  color: var(--c-tool);
 }
 
 .tooltip .row {
