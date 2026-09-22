@@ -131,6 +131,8 @@ interface Hit {
   x: number
   wLeft: number
   wRight: number
+  /** position of the round trip in the series, 0-based (shown 1-based). */
+  i: number
   item: StatsItem
 }
 
@@ -139,18 +141,19 @@ const hits = computed<Hit[]>(() =>
     const x = xFor(i)
     const prevX = i > 0 ? xFor(i - 1) : margin.left
     const nextX = i < maxIndex.value ? xFor(i + 1) : width.value - margin.right
-    return { x, wLeft: (x - prevX) / 2, wRight: (nextX - x) / 2, item }
+    return { x, wLeft: (x - prevX) / 2, wRight: (nextX - x) / 2, i, item }
   })
 )
 
-const tooltip = ref<{ show: boolean; x: number; item: StatsItem | null }>({
+const tooltip = ref<{ show: boolean; x: number; rt: number; item: StatsItem | null }>({
   show: false,
   x: 0,
+  rt: 0,
   item: null,
 })
 
 function onHover(h: Hit) {
-  tooltip.value = { show: true, x: h.x, item: h.item }
+  tooltip.value = { show: true, x: h.x, rt: h.i + 1, item: h.item }
 }
 function onLeave() {
   tooltip.value.show = false
@@ -221,7 +224,7 @@ const hasData = computed(() => props.stats.length > 0)
         class="tooltip"
         :style="{ left: tooltip.x + 'px' }"
       >
-        <strong>turn {{ tooltip.item.turn_index ?? '—' }}</strong>
+        <strong>turn {{ tooltip.item.turn_index ?? '—' }} · round trip {{ tooltip.rt }}</strong>
         <span v-if="isCompactionCall(tooltip.item)" class="tooltip-compaction">
           compaction call · summarizes the conversation
         </span>

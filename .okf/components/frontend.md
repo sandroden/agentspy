@@ -4,7 +4,7 @@ title: Frontend (Vue 3)
 description: Interactive UI for live and replay — dashboard, vertical timeline by turn, context-fill and a tabbed detail panel.
 resource: frontend/src
 tags: [frontend, vue, vite, pinia, typescript]
-generated: { by: claude-code/claude-opus-5, at: 2026-09-22T00:00:00Z }
+generated: { by: claude-code/claude-opus-5, at: 2026-09-22T12:00:00Z }
 ---
 
 Stack: **Vue 3 + Vite + TypeScript + Pinia + vue-router**, no chart
@@ -108,6 +108,18 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   ×). `CumulativeChart` is untouched on purpose: a failed call adds 0 to
   the integral, and a flat step is the truth. Pure logic in
   `utils/roundTrips.ts`.
+  **Round trips are numbered in the charts**: the tooltips of
+  `ContextChart` and `CompositionChart` read "turn N · round trip M", and
+  `CumulativeChart`'s drag readout "round trip M–M'". The turn alone did
+  not locate a point — a turn holds many round trips, so on a long plateau
+  every tooltip said "turn 2". M is the position in its *own* series
+  (`Point.idx + 1` / the hit's index + 1), **1-based**: it matches the "N
+  round trips" of `SessionHeader`, and each sub-agent or compared line is
+  numbered on itself, not across the family. Failed round trips keep their
+  slot, so they are counted: the numbering follows the X axis. The
+  cumulative readout used to print the raw 0-based index and was fixed in
+  the same change, so the same point is not "round trip 14" in one chart
+  and inside "13–20" in another.
   **Compactions are marked**: a `PreCompact` hook of the featured session
   (already in the `featuredEvents` the view fetches for the user prompts —
   a raw API read, so independent of the timeline's `showHooks` toggle)

@@ -194,7 +194,7 @@ const hasOthers = computed(() =>
         </label>
         <span class="readout">
           <template v-if="selection">
-            round trip {{ selection.i0 }}–{{ selection.i1 }}:
+            round trip {{ selection.i0 + 1 }}–{{ selection.i1 + 1 }}:
             <b>{{ formatTokens(selection.tokens) }}</b> tokens ·
             <b>{{ formatCost(selection.cost) }}</b>
             <template v-if="selection.advisor">

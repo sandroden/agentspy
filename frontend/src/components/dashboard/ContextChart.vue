@@ -273,6 +273,8 @@ const tooltip = ref<{
   y: number
   title: string
   turn: number | null
+  /** position of the round trip in its own series, 1-based. */
+  rt: number
   tokens: number
   /** HTTP status of a failed round trip, null for a normal point. */
   failedStatus: number | null
@@ -280,7 +282,7 @@ const tooltip = ref<{
   /** tooltip line of the advisor call, null when there was none. */
   advisor: string | null
 }>({
-  show: false, x: 0, y: 0, title: '', turn: null, tokens: 0, failedStatus: null, compaction: false, advisor: null,
+  show: false, x: 0, y: 0, title: '', turn: null, rt: 0, tokens: 0, failedStatus: null, compaction: false, advisor: null,
 })
 
 function onHover(view: SeriesView, p: Point) {
@@ -290,6 +292,7 @@ function onHover(view: SeriesView, p: Point) {
     y: p.y,
     title: view.title,
     turn: p.turn,
+    rt: p.idx + 1,
     tokens: p.tokens,
     failedStatus: p.failed ? p.status : null,
     compaction: p.compaction,
@@ -441,7 +444,7 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
         :style="{ left: tooltip.x + 'px', top: tooltip.y + 'px' }"
       >
         <strong>{{ tooltip.title }}</strong>
-        <span>turn {{ tooltip.turn ?? '—' }}</span>
+        <span>turn {{ tooltip.turn ?? '—' }} · round trip {{ tooltip.rt }}</span>
         <span v-if="tooltip.compaction" class="tooltip-compaction">
           compaction call · summarizes the conversation
         </span>
