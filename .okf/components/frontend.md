@@ -4,7 +4,7 @@ title: Frontend (Vue 3)
 description: Interactive UI for live and replay — dashboard, vertical timeline by turn, context-fill and a tabbed detail panel.
 resource: frontend/src
 tags: [frontend, vue, vite, pinia, typescript]
-generated: { by: claude-code/claude-opus-5, at: 2026-09-22T12:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-09-25T00:00:00Z }
 ---
 
 Stack: **Vue 3 + Vite + TypeScript + Pinia + vue-router**, no chart
@@ -331,7 +331,8 @@ selection/links.
   advisor cannot be counted in one place and missed in another. A family table (opus, sonnet,
   haiku, fable, glm = OpenRouter rates, kimi = Moonshot rates) plus a
   `VERSIONED` list of regexes on the model id for the generations that
-  break away from their family: fable/mythos 5.1 (cache read at
+  break away from their family: opus 5.5 ($4/$20, cache read at
+  0.05×input), fable/mythos 5.1 (cache read at
   0.025×input), fable/mythos 5, sonnet 4.x — see
   [token accounting](/design/token-accounting.md).
 - `utils/cache.ts` — `cacheWriteTiers()`: splits `cache_write` into

@@ -38,6 +38,15 @@ describe('pricingFor', () => {
     expect(pricingFor('claude-fable-5').output).toBe(50)
   })
 
+  it('prices opus 5.5 below the rest of the family, cache reads at 0.05x', () => {
+    expect(pricingFor('claude-opus-5-5')).toEqual({
+      input: 4, output: 20, cache_read: 0.2, cache_write_5m: 5, cache_write_1h: 8,
+    })
+    // the other Opus generations keep the family tier
+    expect(pricingFor('claude-opus-5').input).toBe(5)
+    expect(pricingFor('claude-opus-5-5-20260901').input).toBe(4)
+  })
+
   it('prices the Kimi family off its Moonshot tier', () => {
     expect(pricingFor('kimi-k3').input).toBe(3)
     expect(pricingFor('kimi-k3').output).toBe(15)

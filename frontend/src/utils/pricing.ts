@@ -30,11 +30,17 @@ export interface Pricing {
  *
  * Order matters: the more specific id wins (`fable-5-1` before `fable-5`).
  * Verified against platform.claude.com/docs/en/about-claude/pricing on
- * 2026-09-18.
+ * 2026-09-25.
  */
 const VERSIONED: [RegExp, Pricing][] = [
-  // Fable/Mythos 5.1: cache reads are billed at 0.025×input, the only models
-  // that break the otherwise uniform 0.1× rule — $0.25 instead of $1/Mtoken.
+  // Opus 5.5: cheaper than the Opus family row ($4/$20), and cache reads at
+  // 0.05×input ($0.20/Mtoken) instead of the uniform 0.1×.
+  [
+    /opus-5-5\b/i,
+    { input: 4, output: 20, cache_read: 0.2, cache_write_5m: 5, cache_write_1h: 8 },
+  ],
+  // Fable/Mythos 5.1: cache reads are billed at 0.025×input — with Opus 5.5
+  // (0.05×) the only models that break the otherwise uniform 0.1× rule.
   [
     /(fable|mythos)-5-1\b/i,
     { input: 10, output: 50, cache_read: 0.25, cache_write_5m: 12.5, cache_write_1h: 20 },
@@ -53,7 +59,8 @@ const VERSIONED: [RegExp, Pricing][] = [
 ]
 
 const PRICING: Record<string, Pricing> = {
-  // Opus: reference baseline, unchanged from 4.5 to 5.
+  // Opus: reference baseline, unchanged from 4.5 to 5 (Opus 5.5 is cheaper,
+  // see VERSIONED above).
   opus: { input: 5, output: 25, cache_read: 0.5, cache_write_5m: 6.25, cache_write_1h: 10 },
   // Sonnet: the Sonnet 5 tier ($2/$10, introductory at launch and confirmed as
   // the standard price — the increase to $3/$15 planned for 2026-09-01 was

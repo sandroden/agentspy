@@ -3,7 +3,7 @@ type: Design Note
 title: Token accounting and cost estimation
 description: Real usage from the API response for the totals; char/4 estimate for the per-component breakdown; educational pricing per model family and per cache TTL.
 tags: [token, usage, costs, cache]
-generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-09-25T00:00:00Z }
 ---
 
 Two levels of precision, deliberate:
@@ -112,10 +112,11 @@ values, not an official price list). The family table is the fallback;
 above it a short ordered list of regexes on the model id (`VERSIONED`,
 same approach as `contextSizeFor()`) catches the generations that no
 longer share their family's tier. Rates checked against the Anthropic
-price list on 2026-09-18:
+price list on 2026-09-25:
 
 | model | in | out | cache read | write 5m / 1h |
 | --- | --- | --- | --- | --- |
+| opus 5.5 | 4 | 20 | **0.2** | 5 / 8 |
 | opus (4.5→5) | 5 | 25 | 0.5 | 6.25 / 10 |
 | sonnet 5 | 2 | 10 | 0.2 | 2.5 / 4 |
 | sonnet 4.x | 3 | 15 | 0.3 | 3.75 / 6 |
@@ -127,7 +128,8 @@ The uniform rule "cache read = 0.1×input, write = 1.25× (5m) / 2× (1h)"
 holds everywhere **except the cache read of Fable/Mythos 5.1**, billed at
 0.025×input: on those models a reread costs a fortieth of the input, not
 a tenth, which changes the answer to "is it worth caching" by an order of
-magnitude. Sonnet 5 is a second trap: it is on a cheaper tier ($2/$10)
+magnitude. **Opus 5.5** breaks it too, at 0.05×input (a twentieth), and is
+also cheaper than the rest of the Opus family ($4/$20 instead of $5/$25). Sonnet 5 is a second trap: it is on a cheaper tier ($2/$10)
 than Sonnet 4.x ($3/$15), so the family alone is not enough.
 
 Non-Anthropic gateways, family-level and unverified since 2026-07: glm
