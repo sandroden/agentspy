@@ -90,10 +90,16 @@ def _claude_md_label(path: str, description: str) -> tuple[str, str]:
     desc = description.lower()
     if "auto-memory" in desc or path.endswith("MEMORY.md"):
         return "memory", "MEMORY.md"
-    # The global CLAUDE.md lives under ~/.claude/, the project one does not.
-    if "/.claude/CLAUDE.md" in path:
-        return "claude-md", "CLAUDE.md (global)"
+    # The description Claude Code writes next to the path names the scope
+    # ("organization-managed policy instructions", "user's private global
+    # instructions…", "project instructions…"): it wins over the path, which
+    # only tells ~/.claude/ apart from the rest — /etc/claude-code/CLAUDE.md
+    # (managed policy) is outside ~/.claude/ too and is not a project file.
     if path.endswith("CLAUDE.md"):
+        if "organization" in desc:
+            return "claude-md", "CLAUDE.md (organization)"
+        if "global" in desc or "/.claude/CLAUDE.md" in path:
+            return "claude-md", "CLAUDE.md (global)"
         return "claude-md", "CLAUDE.md (project)"
     # Other files injected with the same marker (e.g. MEMORY index).
     return "claude-md", path.rsplit("/", 1)[-1]

@@ -24,6 +24,8 @@ SAMPLE_BODY = {
                     "type": "text",
                     "text": (
                         "<system-reminder>\n"
+                        "Contents of /etc/claude-code/CLAUDE.md (organization-managed policy instructions):\n"
+                        "policy instructions\n"
                         "Contents of /home/u/.claude/CLAUDE.md (user's private global instructions):\n"
                         "global instructions\n"
                         "Contents of /home/u/proj/CLAUDE.md (project instructions):\n"
@@ -90,7 +92,8 @@ def test_system_excludes_billing_header():
 def test_instruction_files_labelled():
     kinds = _by_kind(extract_artifacts(SAMPLE_BODY))
     labels = {a["label"] for a in kinds["claude-md"]}
-    assert labels == {"CLAUDE.md (global)", "CLAUDE.md (project)"}
+    # the managed-policy file sits outside ~/.claude/ but is NOT a project file
+    assert labels == {"CLAUDE.md (organization)", "CLAUDE.md (global)", "CLAUDE.md (project)"}
     assert kinds["memory"][0]["path"].endswith("MEMORY.md")
 
 

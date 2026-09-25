@@ -4,7 +4,7 @@ title: Collector server (agentspy_server)
 description: Single Starlette+uvicorn process assembling proxy, ingest, SQLite store, REST/WS API and static UI on port 8082.
 resource: server/agentspy_server
 tags: [backend, python, starlette, uv]
-generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-09-25T00:00:00Z }
 ---
 
 Python package `agentspy_server` (uv project, hatchling, Python ≥3.11).
@@ -32,7 +32,7 @@ the Correlator's rehydration window at startup, see
 | `app.py` | Starlette assembly: `create_app(db_path, upstream)` for isolated instances (tests), `main()` reads env and launches uvicorn. `_handle_round_trip()` connects proxy → correlate → store → WS. Serves `/ui/*` from `frontend/dist` with SPA fallback; catch-all → proxy. |
 | `proxy.py` | `ProxyForwarder.forward()`: pure provider-agnostic transport — streaming forward, redaction of sensitive headers, timing, record emission. Body analysis and SSE reconstruction delegated to the provider. |
 | `providers/` | [Provider layer](/design/adapter-layers.md): `base.py` (`ProviderAdapter`, `StreamCollector`) + `anthropic.py` (`SSECollector`, `analyze_request_body`, usage normalization, `advisor_summary`: the advisor call made inside a round trip). Registry via `get_provider()`. |
-| `runtimes/` | [Agent runtime layer](/design/adapter-layers.md): `base.py` (`AgentRuntime`) + `claude_code.py` (hook vocabulary, session header, tool hints, slash-commands) + `claude_code_artifacts.py` (formerly `context_artifacts.py`). Registry via `get_runtime()`. |
+| `runtimes/` | [Agent runtime layer](/design/adapter-layers.md): `base.py` (`AgentRuntime`) + `claude_code.py` (hook vocabulary, session header, tool hints, slash-commands) + `claude_code_artifacts.py` (formerly `context_artifacts.py`; labels each CLAUDE.md organization / global / project from the scope the marker's description names, the path only as fallback). Registry via `get_runtime()`. |
 | `correlate.py` | Assigns round trips to sessions/turns/subagents — the most delicate part; the Claude Code vocabulary comes from the runtime. See [correlation](/design/correlation.md). |
 | `ingest.py` | `POST /ingest/hook` and `POST /ingest/mcp`. See [ingest API](/interfaces/ingest-api.md). |
 | `store.py` | SQLite WAL, single locked connection, calls dispatched to threads; snippet/hint via runtime, advisor record via provider (`Store(db, runtime, provider)`; `create_app` builds the provider first and hands the same instance to store and proxy). The per-round-trip stats carry the HTTP `status` (a light column), so the UI can tell a failed call from an empty context, and the `advisor` record (from the summary). See [schema](/interfaces/sqlite-schema.md). |

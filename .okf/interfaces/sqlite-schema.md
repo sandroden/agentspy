@@ -4,7 +4,7 @@ title: SQLite schema (agentspy.db)
 description: Three tables — sessions, events (full JSON payloads, indexed columns) and event_summaries (what the lists read instead of the payload).
 resource: server/agentspy_server/store.py
 tags: [database, sqlite, schema]
-generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-09-25T00:00:00Z }
 ---
 
 SQLite in WAL mode, a single shared connection with `threading.Lock`;
@@ -190,6 +190,21 @@ monotonic *level of the one-shot re-summarizations applied to this DB*
   trip recorded by an **older** version of the code *after* the level was
   set (an old collector still running next to a newer
   `agentspy-backfill`) keeps a summary without the record.
+
+# Organization CLAUDE.md: relabel on light data
+
+The CLAUDE.md artifacts in the summaries used to be labelled from the path
+alone ("under `~/.claude/`" = global, anything else = project), so the
+organization-managed `/etc/claude-code/CLAUDE.md` showed as
+"CLAUDE.md (project)". The label now comes from the description Claude
+Code writes in the marker (`organization-managed policy instructions`).
+`_migrate_policy_claude_md_locked` (store startup, after the advisor one)
+finds the stale rows **on the summaries** — a `"CLAUDE.md (project)"`
+artifact next to the word `organization`, the description being stored in
+the artifact — and re-summarizes only those from their payload with
+`build_summary`. No `SUMMARY_VERSION` bump and no `user_version` level: a
+fixed row stops matching, so it is idempotent. Measured on a copy of the
+live DB (1 GB, 2026-09-25): 1 row fixed; ~12 ms per start afterwards.
 
 # Compaction-call migration
 

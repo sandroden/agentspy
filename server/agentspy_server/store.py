@@ -347,6 +347,7 @@ class Store:
             self._migrate_compaction_calls_locked()
             self._migrate_service_labels_locked()
             self._migrate_advisor_summaries_locked()
+            self._migrate_policy_claude_md_locked()
             self._conn.commit()
         # The DB can contain prompts/responses in clear text: we restrict the
         # permissions to the owner only. Best-effort (WAL/SHM may not exist,
@@ -632,6 +633,49 @@ class Store:
             self._conn.execute("UPDATE sessions SET title=? WHERE id=?", (label, session_id))
         if labels:
             logger.info("agentspy: service labels migration: %d sessions relabelled", len(labels))
+
+    def _migrate_policy_claude_md_locked(self) -> int:
+        """Re-summarizes the round trips whose artifacts label an
+        organization-managed CLAUDE.md (``/etc/claude-code/CLAUDE.md``) as
+        "(project)", lock already taken: the label used to come from the path
+        alone, now it comes from the marker's description.
+
+        The candidates are found on the summaries (light data): a
+        ``CLAUDE.md (project)`` artifact next to a description that says
+        "organization". Only those payloads are read, and ``build_summary``
+        rebuilds the row exactly as live ingest would. Idempotent without a
+        ``user_version`` level: a fixed row no longer matches, so a later start
+        costs one LIKE over ``event_summaries``.
+        """
+        candidates = self._conn.execute(
+            "SELECT s.event_id AS id FROM event_summaries s"
+            " WHERE s.version = ? AND s.summary LIKE '%\"CLAUDE.md (project)\"%'"
+            "  AND s.summary LIKE '%organization%'",
+            (SUMMARY_VERSION,),
+        ).fetchall()
+        fixed = 0
+        for event_id in [r["id"] for r in candidates]:
+            row = self._conn.execute(
+                "SELECT kind, subkind, payload FROM events WHERE id = ?", (event_id,)
+            ).fetchone()
+            if row is None or not row["payload"]:
+                continue
+            try:
+                summary = build_summary(
+                    row["kind"], row["subkind"], json.loads(row["payload"]),
+                    self.runtime, self.provider,
+                )
+            except Exception:  # never fatal: the row keeps the summary it has
+                logger.exception("agentspy: policy CLAUDE.md migration: event %d skipped", event_id)
+                continue
+            self._conn.execute(
+                "UPDATE event_summaries SET summary = ? WHERE event_id = ?",
+                (json.dumps(summary, ensure_ascii=False), event_id),
+            )
+            fixed += 1
+        if fixed:
+            logger.info("agentspy: policy CLAUDE.md migration: %d round trips relabelled", fixed)
+        return fixed
 
     # ``PRAGMA user_version`` = level of the one-shot re-summarizations already
     # applied to this DB (monotonic; 0 on a DB that never saw one). Level 1:

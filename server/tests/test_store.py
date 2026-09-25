@@ -1180,3 +1180,34 @@ def test_sessions_sum_the_advisor_apart_from_the_usage(tmp_path):
     )
     assert store.get_sessions("child")[0]["advisor"] == sessions["child"]["advisor"]
     store.close()
+
+
+# -- organization-managed CLAUDE.md --------------------------------------------
+
+
+def test_policy_claude_md_migration_relabels_old_summaries(tmp_path):
+    path = tmp_path / "policy.db"
+    store = Store(path)
+    store.upsert_session("s1", started_at=1.0)
+    event_id = store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=1, ts_start=1.0, ts_end=2.0,
+        payload={"request": {"body": {"messages": [{"role": "user", "content": (
+            "<system-reminder>\n"
+            "Contents of /etc/claude-code/CLAUDE.md (organization-managed policy instructions):\n"
+            "policy\n</system-reminder>"
+        )}]}}},
+    )
+    live = _summaries(store)
+    store.close()
+    # what the path-only rule of older versions stored
+    conn = sqlite3.connect(path)
+    old = live[event_id][1].replace("CLAUDE.md (organization)", "CLAUDE.md (project)")
+    conn.execute("UPDATE event_summaries SET summary = ? WHERE event_id = ?", (old, event_id))
+    conn.commit()
+    conn.close()
+
+    store = Store(path)  # the migration runs at startup
+    assert _summaries(store) == live
+    with store._lock:
+        assert store._migrate_policy_claude_md_locked() == 0  # idempotent
+    store.close()
