@@ -6,6 +6,7 @@
  */
 import type { EventSummary } from '../types'
 import { ADVISOR_CAPTION } from './advisor'
+import { SIDE_QUESTION_CAPTION } from './sideQuestion'
 
 const VERBS: Record<string, string> = {
   Read: 'Reads a file',
@@ -37,6 +38,7 @@ export function mechanicalCaption(event: EventSummary): string {
     const rest = names.length === 0 ? 'Then writes the answer, with no other tool.' : clientToolsCaption(names)
     return `${ADVISOR_CAPTION} ${rest}`
   }
+  if (event.kind === 'round_trip' && event.subkind === 'btw') return SIDE_QUESTION_CAPTION
   if (event.kind === 'round_trip' && event.subkind === 'compaction') {
     return 'Summarizes the whole conversation: the next round trip restarts from this summary, which is why the context drops.'
   }

@@ -198,6 +198,24 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   two views) by `splitAdvisorResponse()`; the sub-card, not the round trip
   card, is outlined while the pass is shown. A sub-agent block stays a full-width violet row with
   its badge in the trigger column, so the two do not read alike.
+  **Side questions are not points of the line**: a round trip with
+  `subkind === 'btw'` (`/btw`, see [correlation](/design/correlation.md),
+  rule 7) read the whole main context but its answer never entered it, so
+  `ContextChart` takes it out of the series (`mainLine()`: X axis, round
+  trip numbers, prompt and compaction markers are the main line's) and
+  draws it as a hollow cyan (`--c-btw`) square on a dashed branch that
+  leaves the point of the round trip it followed (`branchIndex()`) and
+  never comes back, halfway to the next one, at the height of what it read
+  — at least 16 px below the line, or it would sit on it and read as a
+  point (the tooltip has the number: "side question #2 (/btw) · turn 15",
+  the question, "read the main context + 1 earlier side question: 252.2k
+  tokens", "its answer is not added to the context"). Failed attempts are
+  not drawn: the retry is the one that read. `CompositionChart` gets the
+  main line only (`featuredMainStats`); `CumulativeChart` keeps the side
+  questions — they are billed, the integral steps there — so after a side
+  question its round-trip numbers run one ahead of the other two charts
+  (known limit). `peakContext()` leaves them out, `totalConsumed()` keeps
+  them.
   The chart panels render on **dark cards** in both themes (the palette
   tokens are redefined on the container, so the SVG internals — grid,
   ticks, text, legends — adapt). Clicking a point on a chart **takes you
@@ -232,6 +250,26 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   timeline advances, and the number you want while stepping is precisely
   token/cost at that point. Same source and same helpers as the cards
   (`utils/usage`, `utils/playhead`), so the two cannot disagree.
+  **Side questions** render as `timeline/SideQuestionRow.vue`, a branch
+  off the turn rather than one of its steps: same three columns, but the
+  trigger bubble is "💬 You · /btw" with the question (`btw_question` from
+  the summary, dashed cyan); in the Claude column a solid vertical stroke
+  labelled "main line" passes by and a dashed cyan connector with an
+  arrowhead forks off it into a dashed card ("💬 /btw" badge, "side
+  question #n" — numbered only when the session has more than one — time,
+  duration, gauge, the answer's opening) and never rejoins it; under the
+  card an **in / out** pair spells the data flow ("reads the main context
+  + 1 earlier side question · 252.2k tokens, 247.0k from cache" / "the
+  answer stays in the side thread — never added to the main context"); the
+  tools column says "No tools — one answer, off the main line", never
+  "Final answer". The number and the "earlier" count come from
+  `sideQuestionThread()` on ALL the session's events (stable while the
+  player steps): answered ones only, a rejected attempt (HTTP 400, then
+  the same question again — measured twice in July) shares its retry's
+  number and shows neither flow nor tools tag. `TimelineView` does not
+  count them in the turn's "N round trips" nor in its output, adds "💬 N
+  side question(s)" to the turn header (answered ones), and never gives
+  them the turn's prompt bubble; `TurnGroup` numbers the main line only.
   `HookMarker` is the pill
   marker of a hook (visible only with the toggle on): it shows that
   Claude Code gave room for a reaction there (in the future: hooks that
@@ -262,6 +300,15 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   `thinking` block with no text says "not readable — only a signature"
   instead of an empty box — in the
   Response tab and wherever the blocks come back in a later request;
+  A **side question** gets the header "💬 side question (/btw)" with a cyan
+  `#n/total` pill (more than one in the session) instead of "round trip
+  #i/n" — the turn position counts the main line only — and a dashed box
+  opening the Summary: the question, then **in** (what it read and how
+  much of it from cache), **out** (one answer, kept in the side thread,
+  never added to the main context: the next main round trip carries
+  neither question nor answer), **tools** (none) and a one-line contrast
+  with a sub-agent; the question comes from the event summary, the detail
+  row does not carry it.
   sub-components `ContentBlock`, `MessageBlock`, `JsonTree`,
   `SystemReminderText` (expanded/compact view of the `<system-reminder>`
   blocks **and of the skill invocations via slash-command**, persisted —
@@ -319,7 +366,9 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
 The identity colors are CSS tokens in `App.vue`, redefined for the light
 and dark themes: `--c-user` blue, `--c-tool` amber, `--c-llm` **green**
 for the Claude/LLM bubble in the timeline, `--accent` for
-selection/links.
+selection/links, `--c-advisor` pink for the advisor, `--c-btw` cyan for the
+side questions (`#0e7490` light, `#22d3ee` dark and on the dashboard's dark
+cards).
 
 # Utilities
 
@@ -360,6 +409,14 @@ selection/links.
   compaction marker from the PreCompact `trigger`, which round trip is the
   compaction call, the round trip the context lands on, and the call to
   fall back on when nothing landed (unit-tested).
+- `utils/sideQuestion.ts` — `isSideQuestion()` / `mainLine()` /
+  `sideQuestionThread()` / `sideQuestionLabel()` / `sideQuestionInput()` /
+  `sideQuestionReadTokens()` / `branchIndex()` / `SIDE_QUESTION_CAPTION`:
+  which round trips are side questions, the main line without them, the
+  thread of a session (number, earlier answered ones, total, failed), the
+  words of the in-flow and the round trip a chart branch leaves from
+  (unit-tested). `compaction.ts` never lands a compaction on a side
+  question; `caption.ts` gives it its own caption.
 - `utils/advisor.ts` — `hasAdvisor()` / `advisorTooltip()` /
   `ADVISOR_CAPTION` / `usageIterations()` / `advisorPassTokens()` /
   `advisorResult()` / `splitAdvisorResponse()`: the texts of an advisor

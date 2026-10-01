@@ -15,6 +15,7 @@ import { comparableRecent } from '../utils/recentSessions'
 import { compactLabel, type Compaction } from '../utils/compaction'
 import MetricCards from '../components/MetricCards.vue'
 import SessionHeader from '../components/SessionHeader.vue'
+import { mainLine } from '../utils/sideQuestion'
 import ContextChart from '../components/dashboard/ContextChart.vue'
 import CompositionChart from '../components/dashboard/CompositionChart.vue'
 import CumulativeChart from '../components/dashboard/CumulativeChart.vue'
@@ -147,6 +148,10 @@ const series = computed(() => [
 const featuredStats = computed(() =>
   featuredId.value ? (spy.statsBySession[featuredId.value] ?? []) : [],
 )
+
+/** What the context is made of: the main line's round trips. A side question
+ *  (/btw) reads that context but is not part of it (see utils/sideQuestion). */
+const featuredMainStats = computed(() => mainLine(featuredStats.value))
 
 // -- featured session's events: user prompt (hook UserPromptSubmit) ------------
 const featuredEvents = ref<EventSummary[]>([])
@@ -302,6 +307,11 @@ function scrollToSubagents() {
               whole conversation, uncached, inside that same call — tokens that are billed but are not context,
               so the point stays where it is.
             </p>
+            <p class="panel-sub">
+              A hollow cyan square on a dashed branch is a side question you asked with /btw: it read the
+              whole context (plus your earlier side questions), but its answer never entered it — so it hangs
+              off the line instead of being a point of it.
+            </p>
           </div>
           <ContextChart
             v-model:show-others="showOthers"
@@ -321,7 +331,7 @@ function scrollToSubagents() {
               not an empty context.
             </p>
           </div>
-          <CompositionChart :stats="featuredStats" :session-id="featuredId" @jump="jumpToEvent" />
+          <CompositionChart :stats="featuredMainStats" :session-id="featuredId" @jump="jumpToEvent" />
         </section>
 
         <section class="panel">
@@ -404,6 +414,7 @@ function scrollToSubagents() {
   --muted-faint: #6b7480;
   --accent: #a78bfa;
   --c-advisor: #f472b6;
+  --c-btw: #22d3ee;
   background-color: #0e1218;
   border: 1px solid #232a36;
   border-radius: 8px;

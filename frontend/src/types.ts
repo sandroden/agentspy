@@ -96,8 +96,9 @@ export interface EventSummary {
   kind: EventKind
   /**
    * hook_event_name for kind='hook', "<server>:<method>" for kind='mcp'; for a
-   * round trip null, or 'compaction' for the call that summarizes the
-   * conversation (see utils/compaction).
+   * round trip null, 'compaction' for the call that summarizes the
+   * conversation (see utils/compaction), or 'btw' for a side question the
+   * user asked while the agent worked (see utils/sideQuestion).
    */
   subkind: string | null
   session_id: string | null
@@ -128,6 +129,8 @@ export interface EventSummary {
   input_snippet: string
   /** for round trips: the advisor call made inside it, if any (absent on an EventDetail). */
   advisor?: AdvisorCall | null
+  /** for a side question (subkind 'btw'): the question the user typed. */
+  btw_question?: string | null
 }
 
 /** Full row (GET /api/events/:id): EventSummary + full payload. */
@@ -190,7 +193,8 @@ export interface EventDetail extends EventSummary {
 /** Series point for the context-fill panel (one round trip). */
 export interface StatsItem {
   event_id: number
-  /** null, or 'compaction' for the call that summarizes the conversation. */
+  /** null, 'compaction' for the call that summarizes the conversation, or
+   *  'btw' for a side question — not a point of the main line. */
   subkind?: string | null
   turn_index: number | null
   ts_start: number | null
@@ -214,6 +218,8 @@ export interface StatsItem {
   artifacts?: ContextArtifact[]
   /** The advisor call made inside this round trip, if any: NOT in the token fields above. */
   advisor?: AdvisorCall | null
+  /** for a side question (subkind 'btw'): the question the user typed. */
+  btw_question?: string | null
 }
 
 export type WsMessage =

@@ -23,6 +23,12 @@
  * conversation inside the same call, see utils/advisor) gets a thin pink
  * diamond AROUND its point: the point keeps its height, because the advisor's
  * tokens are billed but are not context occupancy.
+ *
+ * A side question (/btw, see utils/sideQuestion) is NOT a point of the line: it
+ * reads the main context but its answer never enters it. It is drawn as a
+ * hollow cyan mark at the height of what it read, on a dashed branch that
+ * leaves the line after the round trip it followed and never comes back; the X
+ * axis and the round-trip numbers are the main line's only.
  */
 import { computed, ref } from 'vue'
 import type { AdvisorCall, Session, StatsItem } from '../../types'
@@ -37,6 +43,14 @@ import {
   type Compaction,
 } from '../../utils/compaction'
 import { advisorTooltip } from '../../utils/advisor'
+import {
+  branchIndex,
+  isSideQuestion,
+  mainLine,
+  sideQuestionInput,
+  sideQuestionLabel,
+  sideQuestionThread,
+} from '../../utils/sideQuestion'
 
 interface Series {
   session: Session
@@ -94,10 +108,16 @@ const hasOthers = computed(() =>
   props.series.some((s) => !s.featured && !s.subagent && s.session.round_trips > 0)
 )
 
+/** The main line of a series: the side questions are drawn apart. */
+function mainOf(s: Series): StatsItem[] {
+  return mainLine(s.stats)
+}
+
 const maxIndex = computed(() =>
-  Math.max(0, ...shownSeries.value.map((s) => s.stats.length - 1))
+  Math.max(0, ...shownSeries.value.map((s) => mainOf(s).length - 1))
 )
 
+// side questions included: their mark must stay inside the plot
 const maxReal = computed(() =>
   Math.max(1, ...shownSeries.value.flatMap((s) => s.stats.map(contextTokens)))
 )
@@ -162,11 +182,12 @@ const seriesViews = computed<SeriesView[]>(() => {
       : s.subagent
         ? subagentPalette[subIdx++ % subagentPalette.length]
         : attenuatedPalette[attIdx++ % attenuatedPalette.length]
-    const points: Point[] = s.stats.map((item, idx) => {
+    const main = mainOf(s)
+    const points: Point[] = main.map((item, idx) => {
       const failed = isFailedRoundTrip(item)
       // a failed call has no usage: hang its mark from the nearest real point
-      const anchor = failed ? anchorIndex(s.stats, idx) : idx
-      const tokens = anchor == null ? 0 : contextTokens(s.stats[anchor])
+      const anchor = failed ? anchorIndex(main, idx) : idx
+      const tokens = anchor == null ? 0 : contextTokens(main[anchor])
       return {
         x: xFor(idx),
         y: yFor(tokens),
@@ -188,7 +209,7 @@ const seriesViews = computed<SeriesView[]>(() => {
       strokeWidth: featured ? 2.4 : 1.2,
       opacity: featured ? 1 : s.subagent ? 0.8 : 0.55,
       dash: s.subagent && !featured ? '5 4' : undefined,
-      polylines: okRuns(s.stats).map((run) =>
+      polylines: okRuns(main).map((run) =>
         run.map((i) => `${points[i].x},${points[i].y}`).join(' ')
       ),
       points,
@@ -210,7 +231,7 @@ const promptMarkers = computed<number[]>(() => {
   if (!featured) return []
   const seenTurns = new Set<number>()
   const xs: number[] = []
-  featured.stats.forEach((item, idx) => {
+  mainOf(featured).forEach((item, idx) => {
     const t = item.turn_index
     if (t != null && props.userPromptTurns.has(t) && !seenTurns.has(t)) {
       seenTurns.add(t)
@@ -227,15 +248,16 @@ const promptMarkers = computed<number[]>(() => {
 const compactMarkers = computed(() => {
   const featured = props.series.find((s) => s.featured)
   if (!featured) return []
+  const main = mainOf(featured)
   return (props.compactions ?? []).flatMap((c) => {
-    const idx = landingRoundTrip(featured.stats, c.ts)
+    const idx = landingRoundTrip(main, c.ts)
     let x: number
     if (idx != null) {
       x = idx === 0 ? xFor(0) : (xFor(idx - 1) + xFor(idx)) / 2
     } else {
       // nothing landed (the session ended on its /compact, or the next prompt
       // has not come yet): right after the compaction call, if there is one
-      const call = lastCompactionCallAfter(featured.stats, c.ts)
+      const call = lastCompactionCallAfter(main, c.ts)
       if (call == null) return []
       x = call < maxIndex.value ? (xFor(call) + xFor(call + 1)) / 2 : xFor(call) + 8
     }
@@ -255,6 +277,76 @@ const compactMarkers = computed(() => {
     ]
   })
 })
+
+/**
+ * Side questions of the featured session: a branch from the round trip they
+ * followed (the line's point) to a mark halfway to the next one, at the height
+ * of what they read. Failed attempts carry no usage and are left out: the
+ * answered retry is the one that read the context.
+ */
+interface BtwMark {
+  eventId: number
+  sessionId: string
+  /** the branch: from the main line's point to the mark */
+  path: string
+  x: number
+  y: number
+  tokens: number
+  turn: number | null
+  label: string
+  question: string
+  input: string
+}
+
+/** Minimum vertical gap, in px, between a side question's mark and the line. */
+const BTW_MIN_DROP = 16
+
+const btwMarks = computed<BtwMark[]>(() => {
+  const featured = shownSeries.value.find((s) => s.featured)
+  if (!featured) return []
+  const view = seriesViews.value.find((v) => v.featured)
+  if (!view) return []
+  const main = mainOf(featured)
+  const thread = sideQuestionThread(
+    featured.stats.map((s) => ({ id: s.event_id, kind: 'round_trip' as const, subkind: s.subkind ?? null, status: s.status, ts_start: s.ts_start })),
+  )
+  return featured.stats
+    .filter((s) => isSideQuestion(s) && !isFailedRoundTrip(s))
+    .map((s) => {
+      const i = branchIndex(main, s.ts_start)
+      const from = i >= 0 ? view.points[i] : null
+      const x =
+        i < 0 ? xFor(0) - 8 : i < maxIndex.value ? (xFor(i) + xFor(i + 1)) / 2 : xFor(i) + 12
+      const tokens = contextTokens(s)
+      const fromY = from?.y ?? yFor(tokens)
+      // it reads about as much as the main context holds, so at its true height
+      // the mark would sit ON the line and read as one of its points: when the
+      // two are that close it hangs a little below, the tooltip has the number
+      const trueY = yFor(tokens)
+      const y = Math.abs(trueY - fromY) < BTW_MIN_DROP ? fromY + BTW_MIN_DROP : trueY
+      const fromX = from?.x ?? x
+      const place = thread.get(s.event_id)
+      return {
+        eventId: s.event_id,
+        sessionId: featured.session.id,
+        path: `M${fromX},${fromY} C${fromX + (x - fromX) * 0.6},${fromY} ${x},${y} ${x},${y}`,
+        x,
+        y,
+        tokens,
+        turn: s.turn_index,
+        label: sideQuestionLabel(place),
+        question: s.btw_question ?? '',
+        input: sideQuestionInput(place?.earlier ?? 0),
+      }
+    })
+})
+
+const btwTooltip = ref<{ show: boolean; mark: BtwMark | null }>({ show: false, mark: null })
+
+/** The question, cut for a one-line tooltip. */
+function shortQuestion(q: string): string {
+  return q.length > 60 ? `${q.slice(0, 59)}…` : q
+}
 
 const yTicks = computed(() => {
   const steps = 4
@@ -379,6 +471,22 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
           />
         </template>
 
+        <!-- side questions (/btw): a dashed branch off the line, never back into it -->
+        <g v-for="b in btwMarks" :key="'btw' + b.eventId" class="btw-mark">
+          <path :d="b.path" class="btw-branch" />
+          <rect
+            :x="b.x - 4.5"
+            :y="b.y - 4.5"
+            width="9"
+            height="9"
+            rx="2.5"
+            class="point btw-point"
+            @mouseenter="btwTooltip = { show: true, mark: b }"
+            @mouseleave="btwTooltip = { show: false, mark: null }"
+            @click="emit('jump', b.sessionId, b.eventId)"
+          />
+        </g>
+
         <!-- interactive points; failed round trips as an × error mark -->
         <template v-for="v in drawOrder" :key="'pts' + v.id">
           <template v-for="p in v.points" :key="v.id + '-' + p.idx">
@@ -454,6 +562,17 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
         </template>
         <span v-else>{{ formatTokens(tooltip.tokens) }} tokens in context</span>
         <span v-if="tooltip.advisor" class="tooltip-advisor">{{ tooltip.advisor }}</span>
+      </div>
+
+      <div
+        v-if="btwTooltip.show && btwTooltip.mark"
+        class="tooltip"
+        :style="{ left: btwTooltip.mark.x + 'px', top: btwTooltip.mark.y + 'px' }"
+      >
+        <strong class="tooltip-btw">💬 {{ btwTooltip.mark.label }} (/btw) · turn {{ btwTooltip.mark.turn ?? '—' }}</strong>
+        <span v-if="btwTooltip.mark.question">“{{ shortQuestion(btwTooltip.mark.question) }}”</span>
+        <span>read {{ btwTooltip.mark.input }}: {{ formatTokens(btwTooltip.mark.tokens) }} tokens</span>
+        <span class="tooltip-btw">its answer is not added to the context</span>
       </div>
     </template>
   </div>
@@ -588,6 +707,26 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
   pointer-events: none;
 }
 
+/* side question: cyan, hollow, on a dashed branch that never rejoins the line */
+.btw-branch {
+  fill: none;
+  stroke: var(--c-btw);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+  pointer-events: none;
+}
+
+.btw-point {
+  fill: var(--bg);
+  stroke: var(--c-btw);
+  stroke-width: 2;
+}
+
+.btw-point:hover {
+  stroke: var(--c-btw);
+  stroke-width: 3;
+}
+
 /* failed round trip: amber, not the red of the context-window limit */
 .error-mark path {
   stroke: var(--c-tool);
@@ -636,5 +775,9 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
 
 .tooltip-advisor {
   color: var(--c-advisor);
+}
+
+.tooltip .tooltip-btw {
+  color: var(--c-btw);
 }
 </style>

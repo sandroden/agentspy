@@ -6,6 +6,7 @@
  * so the sticky pill and the cards can never disagree.
  */
 import type { AdvisorTotals, StatsItem, Usage } from '../types'
+import { mainLine } from './sideQuestion'
 
 /** Tokens "in context" for a round trip: new input + cache read + cache write. */
 export function contextTokens(s: StatsItem): number {
@@ -69,7 +70,10 @@ export function totalConsumed(list: StatsItem[]): number {
   return list.reduce((sum, s) => sum + consumedTokens(s), 0)
 }
 
-/** Largest context seen across a series of round trips. */
+/** Largest context seen across a series of round trips. Side questions (/btw)
+ *  are left out: they read the main context (plus their own thread), they are
+ *  not its occupancy — but they ARE billed, so `totalConsumed` keeps them. */
 export function peakContext(list: StatsItem[]): number {
-  return list.length ? Math.max(...list.map(contextTokens)) : 0
+  const main = mainLine(list)
+  return main.length ? Math.max(...main.map(contextTokens)) : 0
 }

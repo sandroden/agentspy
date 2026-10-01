@@ -14,6 +14,12 @@ import { cacheWriteTiers } from '../utils/cache'
 import { formatDuration, formatTime, formatTokens } from '../utils/format'
 import { messageDelta } from '../utils/messageDelta'
 import { abbreviateModel } from '../utils/model'
+import {
+  isSideQuestion,
+  sideQuestionInput,
+  sideQuestionReadTokens,
+  sideQuestionThread,
+} from '../utils/sideQuestion'
 import Collapsible from './detail/Collapsible.vue'
 import ContentBlock from './detail/ContentBlock.vue'
 import JsonTree from './detail/JsonTree.vue'
@@ -184,16 +190,39 @@ const cacheCreationSplit = computed<{ label: string; value: number }[] | null>((
   return parts.length ? parts : null
 })
 
-/** Position of this round trip among the round trips of the same turn (n/total), for the header badge. */
+/** Position of this round trip among the round trips of the same turn (n/total), for the header badge.
+ *  The main line only, like the timeline: a side question is not a step of the turn. */
 const roundTripPosition = computed<{ index: number; total: number } | null>(() => {
   const d = detail.value
-  if (!d || d.kind !== 'round_trip' || d.turn_index == null) return null
+  if (!d || d.kind !== 'round_trip' || d.turn_index == null || isSideQuestion(d)) return null
   const sameTurn = spy.events.filter(
-    (e) => e.kind === 'round_trip' && e.session_id === d.session_id && e.turn_index === d.turn_index
+    (e) =>
+      e.kind === 'round_trip' &&
+      e.session_id === d.session_id &&
+      e.turn_index === d.turn_index &&
+      !isSideQuestion(e)
   )
   const idx = sameTurn.findIndex((e) => e.id === d.id)
   if (idx === -1) return null
   return { index: idx + 1, total: sameTurn.length }
+})
+
+/**
+ * A side question (`/btw`, see utils/sideQuestion): the question (from the event
+ * summary — the detail row does not carry it), its place in the session's
+ * thread and what it read. null for any other event.
+ */
+const sideQuestion = computed(() => {
+  const d = detail.value
+  if (!d || d.kind !== 'round_trip' || !isSideQuestion(d)) return null
+  const sessionEvents = spy.events.filter((e) => e.session_id === d.session_id)
+  const place = sideQuestionThread(sessionEvents).get(d.id)
+  return {
+    question: sessionEvents.find((e) => e.id === d.id)?.btw_question ?? null,
+    place,
+    input: sideQuestionInput(place?.earlier ?? 0),
+    read: d.usage ? sideQuestionReadTokens(d.usage) : null,
+  }
 })
 
 /** Main hook payload fields, excluding those already shown in the header. */
@@ -378,6 +407,15 @@ async function copyJson() {
               ↩
             </button>
           </template>
+          <template v-else-if="sideQuestion">
+            <span class="kind-title kind-title--btw">💬 side question (/btw)</span>
+            <span
+              v-if="sideQuestion.place && sideQuestion.place.total > 1"
+              class="rt-pill rt-pill--btw"
+              title="its place in the thread of side questions of this session"
+              >#{{ sideQuestion.place.ordinal }}/{{ sideQuestion.place.total }}</span
+            >
+          </template>
           <template v-else-if="roundTripPosition">
             <span class="kind-title">round trip</span>
             <span class="rt-pill">#{{ roundTripPosition.index }}/{{ roundTripPosition.total }}</span>
@@ -424,6 +462,30 @@ async function copyJson() {
         <!-- SUMMARY -->
         <section v-if="activeTab === 'summary'" class="tab-summary">
           <template v-if="detail.kind === 'round_trip'">
+            <!-- a side question: the question first, then where its data came from and went -->
+            <div v-if="sideQuestion" class="btw-box">
+              <div class="btw-q-label">💬 the question you asked on the side</div>
+              <p v-if="sideQuestion.question" class="btw-q">{{ sideQuestion.question }}</p>
+              <dl class="btw-flow">
+                <dt>in</dt>
+                <dd>
+                  <b>{{ sideQuestion.input }}</b>, as the main agent had it
+                  <template v-if="sideQuestion.read"> — {{ sideQuestion.read }}</template>
+                </dd>
+                <dt>out</dt>
+                <dd>
+                  one answer, kept in the side thread: it is <b>never added to the main context</b> — the
+                  next round trip of the main line carries neither the question nor the answer
+                </dd>
+                <dt>tools</dt>
+                <dd>none — a separate, lightweight call: the reminder says “You have NO tools available”</dd>
+              </dl>
+              <p class="btw-note">
+                The opposite of a sub-agent, whose input is a task of its own and whose result re-enters the
+                parent's context. Here the input is everything, the output goes nowhere but to you.
+              </p>
+            </div>
+
             <table class="kv">
               <tbody>
                 <tr>
@@ -807,6 +869,69 @@ async function copyJson() {
 
 .kind-title--advisor {
   color: var(--c-advisor);
+}
+
+.kind-title--btw {
+  color: var(--c-btw);
+}
+
+.rt-pill.rt-pill--btw {
+  background-color: var(--c-btw);
+}
+
+/* -- side question (/btw): the question and its data flow (Summary) -- */
+.btw-box {
+  border: 1.5px dashed color-mix(in srgb, var(--c-btw) 60%, var(--border));
+  background-color: color-mix(in srgb, var(--c-btw) 6%, var(--panel-alt));
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem 0.65rem;
+  margin-bottom: 0.8rem;
+}
+
+.btw-q-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--c-btw);
+}
+
+.btw-q {
+  margin: 0.25rem 0 0.55rem;
+  font-size: 0.95rem;
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.btw-flow {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.3rem 0.6rem;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.btw-flow dt {
+  font: 700 0.62rem system-ui;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--c-btw);
+  padding-top: 0.15rem;
+}
+
+.btw-flow b {
+  color: var(--text);
+}
+
+.btw-note {
+  margin-top: 0.5rem;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--muted);
+  font-style: italic;
 }
 
 /* back to the round trip the advisor ran in */

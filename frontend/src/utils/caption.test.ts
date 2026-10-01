@@ -26,4 +26,10 @@ describe('mechanicalCaption', () => {
     )
     expect(mechanicalCaption(rt({ advisor }))).toContain('Then writes the answer, with no other tool.')
   })
+
+  it('never calls a side question a final answer: it answers off the main line', () => {
+    const caption = mechanicalCaption(rt({ subkind: 'btw' }))
+    expect(caption).toContain('/btw')
+    expect(caption).not.toContain('writes the answer directly')
+  })
 })

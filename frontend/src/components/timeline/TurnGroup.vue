@@ -9,7 +9,9 @@ import type { EventSummary } from '../../types'
 import HookMarker from './HookMarker.vue'
 import McpCard from './McpCard.vue'
 import RoundTripRow from './RoundTripRow.vue'
+import SideQuestionRow from './SideQuestionRow.vue'
 import SubagentBlock from './SubagentBlock.vue'
+import { isSideQuestion } from '../../utils/sideQuestion'
 
 interface SubagentRowData {
   agentId: string
@@ -31,6 +33,7 @@ interface TimelineGroup {
   promptSnippet: string
   rows: TimelineRow[]
   roundTrips: number
+  sideQuestions: number
   outputTokens: number
   durationS: number | null
 }
@@ -46,12 +49,17 @@ function rowKey(row: TimelineRow, index: number): string {
   return `gap-${props.group.key}-${index}`
 }
 
-/** Sequential round-trip number (n/total) for the row-kind='event' rows only. */
+/** A round trip of the main line (a side question is a branch off it). */
+function isMainRoundTrip(row: TimelineRow): boolean {
+  return row.rowKind === 'event' && row.event.kind === 'round_trip' && !isSideQuestion(row.event)
+}
+
+/** Sequential round-trip number (n/total) for the main line's round trips only. */
 const roundTripNumbers = computed<Map<number, number>>(() => {
   const m = new Map<number, number>()
   let n = 0
   for (const row of props.group.rows) {
-    if (row.rowKind === 'event' && row.event.kind === 'round_trip') {
+    if (isMainRoundTrip(row) && row.rowKind === 'event') {
       n += 1
       m.set(row.event.id, n)
     }
@@ -62,7 +70,7 @@ const roundTripNumbers = computed<Map<number, number>>(() => {
 /** The first round-trip row gets the user bubble (the turn's prompt). */
 const firstRoundTripId = computed<number | null>(() => {
   for (const row of props.group.rows) {
-    if (row.rowKind === 'event' && row.event.kind === 'round_trip') return row.event.id
+    if (isMainRoundTrip(row) && row.rowKind === 'event') return row.event.id
   }
   return null
 })
@@ -81,6 +89,12 @@ const firstRoundTripId = computed<number | null>(() => {
         <span class="turn-time">{{ formatTime(group.startTs) }}</span>
         <span class="turn-stats">
           {{ group.roundTrips }} round trips · {{ formatTokens(group.outputTokens) }} out ·
+          <template v-if="group.sideQuestions">
+            <span class="turn-btw" title="side questions (/btw) asked during this turn: not counted among its round trips"
+              >💬 {{ group.sideQuestions }} side question{{ group.sideQuestions === 1 ? '' : 's' }}</span
+            >
+            ·
+          </template>
           {{ formatDuration(group.durationS) }}
         </span>
       </div>
@@ -97,6 +111,7 @@ const firstRoundTripId = computed<number | null>(() => {
         <div v-if="row.rowKind === 'gap'" class="gap-sep">··· {{ formatDuration(row.seconds) }} ···</div>
         <SubagentBlock v-else-if="row.rowKind === 'subagent'" :data="row.data" />
         <HookMarker v-else-if="row.rowKind === 'hook'" :event="row.event" />
+        <SideQuestionRow v-else-if="row.event.kind === 'round_trip' && isSideQuestion(row.event)" :event="row.event" />
         <RoundTripRow
           v-else-if="row.event.kind === 'round_trip'"
           :event="row.event"
@@ -147,6 +162,11 @@ const firstRoundTripId = computed<number | null>(() => {
   margin-left: auto;
   color: var(--muted);
   font-size: 0.75rem;
+}
+
+.turn-btw {
+  color: var(--c-btw);
+  font-weight: 600;
 }
 
 .lanehead {

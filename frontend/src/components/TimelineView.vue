@@ -7,6 +7,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSpyStore } from '../stores/spy'
 import type { EventSummary, Session } from '../types'
+import { isSideQuestion } from '../utils/sideQuestion'
+import { isFailedRoundTrip } from '../utils/roundTrips'
 import Glossary from './timeline/Glossary.vue'
 import SessionSummaryBar from './timeline/SessionSummaryBar.vue'
 import TurnGroup from './timeline/TurnGroup.vue'
@@ -36,7 +38,9 @@ export interface TimelineGroup {
   startTs: number | null
   promptSnippet: string
   rows: TimelineRow[]
+  /** round trips of the main line: a side question (/btw) is not a step of the turn */
   roundTrips: number
+  sideQuestions: number
   outputTokens: number
   durationS: number | null
 }
@@ -118,6 +122,7 @@ const groups = computed<TimelineGroup[]>(() => {
         promptSnippet: '',
         rows: [],
         roundTrips: 0,
+        sideQuestions: 0,
         outputTokens: 0,
         durationS: null,
       }
@@ -175,7 +180,12 @@ const groups = computed<TimelineGroup[]>(() => {
     // default the timeline hides the Claude Code mechanism and the player
     // skips them (see stores/spy.ts isPlayerStep). They always contribute
     // data regardless (turn grouping above, prompt snippet below).
-    if (e.kind === 'round_trip') {
+    if (e.kind === 'round_trip' && isSideQuestion(e)) {
+      // a branch off the turn, not one of its steps: own row, own count
+      group.rows.push({ rowKind: 'event', event: e })
+      // a rejected attempt is retried: count the question once
+      if (!isFailedRoundTrip(e)) group.sideQuestions++
+    } else if (e.kind === 'round_trip') {
       group.rows.push({ rowKind: 'event', event: e })
       group.roundTrips++
       group.outputTokens += e.usage.output_tokens
@@ -201,7 +211,8 @@ const groups = computed<TimelineGroup[]>(() => {
       // traffic. Use the round trip's *input* (first user message), not its
       // snippet, which is the response ("tool_use: Bash").
       const firstRoundTrip = g.rows.find(
-        (r): r is TimelineRow & { rowKind: 'event' } => r.rowKind === 'event' && r.event.kind === 'round_trip'
+        (r): r is TimelineRow & { rowKind: 'event' } =>
+          r.rowKind === 'event' && r.event.kind === 'round_trip' && !isSideQuestion(r.event)
       )
       if (firstRoundTrip) g.promptSnippet = firstRoundTrip.event.input_snippet
     }
