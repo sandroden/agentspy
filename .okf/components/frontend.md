@@ -403,7 +403,18 @@ cards).
   the canonical one on 10 of 759. What still differs is reported ("N
   earlier message(s) differ…": the prompt cache is invalidated from there)
   next to the added tail; a shorter history (compaction, side call) or a
-  partial context gives no delta.
+  partial context gives no delta. The request it compares against is
+  `previousOnMainLine()` (`utils/sideQuestion.ts`): the latest earlier
+  round trip of the session that is not a side question. In time order
+  the previous call could be a `/btw`, whose request is the main history
+  plus the thread and the question: against it the next main round trip
+  "lost" them and read as a rewrite (measured: rt 4208 against the side
+  question 4205). The Delta tab says how many side questions it skipped;
+  a side question itself is compared with the main round trip it branched
+  from, so its added messages are that round trip's answer, the earlier
+  side questions and the question. Compaction calls and failed attempts
+  stay in: they are requests of the main line (the advisor is not a
+  request at all).
 - `utils/compaction.ts` — `compactLabel()` / `isCompactionCall()` /
   `landingRoundTrip()` / `lastCompactionCallAfter()`: the label of a
   compaction marker from the PreCompact `trigger`, which round trip is the

@@ -16,6 +16,7 @@ import { messageDelta } from '../utils/messageDelta'
 import { abbreviateModel } from '../utils/model'
 import {
   isSideQuestion,
+  previousOnMainLine,
   sideQuestionInput,
   sideQuestionReadTokens,
   sideQuestionThread,
@@ -264,19 +265,28 @@ const prevDetailCache = ref<Record<number, EventDetail>>({})
 const prevLoading = ref(false)
 const prevError = ref(false)
 
-/** Previous round trip of the same session, by ts_start. */
+/** Previous round trip of the same session on the main line, by ts_start: a
+ *  side question (/btw) in between is skipped (see utils/sideQuestion). */
 const previousEvent = computed<EventSummary | null>(() => {
   const d = detail.value
   if (!d || d.kind !== 'round_trip') return null
-  const candidates = spy.events.filter(
+  return previousOnMainLine(spy.events, d)
+})
+
+/** Side questions between the previous main round trip and this one: said out
+ *  loud, or the reader would look for the one right above in the timeline. */
+const skippedSideQuestions = computed(() => {
+  const d = detail.value
+  const prev = previousEvent.value
+  if (!d || !prev) return 0
+  return spy.events.filter(
     (e) =>
-      e.kind === 'round_trip' &&
       e.session_id === d.session_id &&
-      e.id !== d.id &&
+      e.kind === 'round_trip' &&
+      isSideQuestion(e) &&
+      (e.ts_start ?? 0) > (prev.ts_start ?? 0) &&
       (e.ts_start ?? 0) < (d.ts_start ?? 0)
-  )
-  if (candidates.length === 0) return null
-  return candidates.reduce((a, b) => ((b.ts_start ?? 0) > (a.ts_start ?? 0) ? b : a))
+  ).length
 })
 
 /** Fetch the previous round trip's detail; extracted so the Delta tab's retry
@@ -709,6 +719,15 @@ async function copyJson() {
           </div>
           <template v-else>
             <div class="section-title">Differences from the previous round trip</div>
+            <p v-if="sideQuestion" class="placeholder">
+              Compared with the main-line round trip it branched from: the added messages are what came
+              after it — that round trip's answer, the earlier side questions if any — and the question.
+            </p>
+            <p v-else-if="skippedSideQuestions" class="placeholder">
+              {{ skippedSideQuestions }} side question{{ skippedSideQuestions === 1 ? '' : 's' }} (/btw) in
+              between skipped: {{ skippedSideQuestions === 1 ? 'it is' : 'they are' }} not part of the main
+              context.
+            </p>
             <table class="kv delta">
               <tbody>
                 <tr>

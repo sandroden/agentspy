@@ -3,6 +3,7 @@ import {
   branchIndex,
   isSideQuestion,
   mainLine,
+  previousOnMainLine,
   sideQuestionInput,
   sideQuestionLabel,
   sideQuestionReadTokens,
@@ -115,5 +116,39 @@ describe('side questions stay out of the main context', () => {
   it('is not where a compaction lands', () => {
     const stats = [stat(1, 100, 'compaction'), stat(2, 150, 'btw'), stat(3, 20)]
     expect(landingRoundTrip(stats, 0.5)).toBe(2)
+  })
+})
+
+describe('previousOnMainLine', () => {
+  const rt = (id: number, ts: number, subkind: string | null = null, session_id = 's') => ({
+    id,
+    kind: 'round_trip' as const,
+    subkind,
+    session_id,
+    ts_start: ts,
+  })
+  // session ded55732: main 4203, side question 4205, main 4208
+  const events = [
+    rt(4203, 1),
+    { id: 4204, kind: 'hook' as const, subkind: 'Stop', session_id: 's', ts_start: 2 },
+    rt(4205, 3, 'btw'),
+    rt(9, 3.5, null, 'other'),
+    rt(4208, 4),
+  ]
+
+  it('skips the side question in between', () => {
+    expect(previousOnMainLine(events, rt(4208, 4))?.id).toBe(4203)
+  })
+
+  it('compares a side question with the round trip it branched from', () => {
+    expect(previousOnMainLine(events, rt(4205, 3, 'btw'))?.id).toBe(4203)
+  })
+
+  it('keeps the compaction call: a request of the main line', () => {
+    expect(previousOnMainLine([rt(1, 1), rt(2, 2, 'compaction'), rt(3, 3)], rt(3, 3))?.id).toBe(2)
+  })
+
+  it('is null for the first round trip', () => {
+    expect(previousOnMainLine(events, rt(4203, 1))).toBeNull()
   })
 })

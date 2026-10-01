@@ -100,3 +100,25 @@ export function branchIndex(main: Pick<StatsItem, 'ts_start'>[], ts: number | nu
   })
   return idx
 }
+
+/**
+ * The request a round trip's Delta compares against: the latest earlier round
+ * trip of the same session ON THE MAIN LINE. In time order the previous call
+ * may be a side question, whose request is the main history plus the question:
+ * against it the next main round trip would "lose" the question and the
+ * thread, and its delta would read as a rewrite. A side question compares
+ * against the main round trip it branched from, so its delta is what it adds:
+ * the thread and the question. Compaction calls and failed attempts stay in:
+ * they are requests of the main line.
+ */
+export function previousOnMainLine<
+  T extends Pick<EventSummary, 'id' | 'kind' | 'subkind' | 'session_id' | 'ts_start'>,
+>(events: T[], current: Pick<EventSummary, 'id' | 'session_id' | 'ts_start'>): T | null {
+  let best: T | null = null
+  for (const e of events) {
+    if (e.kind !== 'round_trip' || e.id === current.id || e.session_id !== current.session_id) continue
+    if (isSideQuestion(e) || (e.ts_start ?? 0) >= (current.ts_start ?? 0)) continue
+    if (!best || (e.ts_start ?? 0) > (best.ts_start ?? 0)) best = e
+  }
+  return best
+}
