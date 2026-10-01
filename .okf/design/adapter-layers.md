@@ -3,9 +3,7 @@ type: Design
 title: Adapter layers — provider and agent runtime
 description: Two axes of specialization (providers/ for the LLM protocol, runtimes/ for the coding-agent conventions) behind which all of the backend's Anthropic/Claude Code knowledge is confined.
 tags: [design, extensibility, provider, runtime]
-generated:
-  by: codex/gpt-6
-  at: 2026-09-22T00:00:00Z
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-02T00:00:00Z }
 sources:
   - resource: "server/agentspy_server/providers/base.py"
   - resource: "server/agentspy_server/runtimes/base.py"
@@ -64,7 +62,7 @@ and asks it in `build_summary`. See
 `AgentRuntime` (runtimes/base.py): a declarative vocabulary
 (`session_id_header`, `hook_user_prompt`, `hook_pre/post_tool_use`,
 `hook_subagent_start/stop`, `hook_stop`, `hook_session_start`,
-`hook_pre_compact`, `compaction_hint`, `mcp_tool_use_id_key`,
+`hook_pre_compact`, `compaction_hint`, `side_question_hint`, `mcp_tool_use_id_key`,
 `system_reminder_prefix`) + derived helpers (`is_session_end`,
 `is_subagent_hook`, `is_tool_call_hook`, `tool_use_id_from_mcp_meta`,
 `is_system_reminder`) + abstract parsers (`last_user_message`,
@@ -74,7 +72,9 @@ of a single artifact, for the reader in the UI: returns `None` — "not
 available" — for a runtime that does not implement it). Two more
 concrete questions a runtime may ignore: `service_label(body)` (which CLI
 machinery a request belongs to, default `None`) and `is_compaction(body)`
-(is this the call that summarizes the conversation? default `False`) —
+(is this the call that summarizes the conversation? default `False`),
+`is_side_question(body)` / `side_question_text(body)` (is this the answer
+to a `/btw` side question, and which question? default `False` / `None`) —
 see [service traffic](/design/service-traffic.md). The Claude Code
 artifact inventory (formerly `context_artifacts.py`) is now
 `runtimes/claude_code_artifacts.py`, an implementation detail of

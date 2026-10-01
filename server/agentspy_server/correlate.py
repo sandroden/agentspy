@@ -23,6 +23,9 @@ the rules described in `.okf/design/correlation.md`, in order of strength:
 6. **Compaction call** (``AgentRuntime.is_compaction``): the request that
    summarizes the conversation goes to the session named by the session header,
    when that session is known via hooks, and is flagged ``subkind='compaction'``.
+7. **Side question** (``AgentRuntime.is_side_question``, Claude Code's ``/btw``):
+   same destination, flagged ``subkind='btw'``, but its fingerprint is never
+   registered — it reads the main line without becoming part of it.
 
 Known limits (MVP, they degrade without breaking):
 * Without any hook, all sessions are synthetic (``syn-<fingerprint[:12]>``)
@@ -56,6 +59,9 @@ from .runtimes import AgentRuntime, get_runtime
 # `subkind` of the round trip with which the runtime compacts the conversation
 # (hooks use the column for the hook name, mcp for "<server>:<method>").
 COMPACTION_SUBKIND = "compaction"
+# `subkind` of the side question (`/btw`): reads the main context, answers
+# outside it.
+SIDE_QUESTION_SUBKIND = "btw"
 
 
 def _strip_volatile(obj):
@@ -264,7 +270,10 @@ class Correlator:
                         self._remember_prompt(prompt, sid)
             elif e.get("kind") == "round_trip":
                 fp = summary.get("fingerprint")
-                if not fp:
+                # a side question never claims its fingerprint (see
+                # correlate_round_trip): restoring it here would make the
+                # correlation differ across a restart
+                if not fp or e.get("subkind") == SIDE_QUESTION_SUBKIND:
                     continue
                 self.fingerprint_to_session[fp] = sid
                 st.fingerprints.add(fp)
@@ -341,13 +350,36 @@ class Correlator:
         # summary, so the main line moves on to a new one.
         # Known limit: a sub-agent compacting its own context carries the
         # PARENT's id in the header and is attributed to the parent.
-        compaction = self.runtime.is_compaction((record.get("request") or {}).get("body"))
+        body = (record.get("request") or {}).get("body")
+        compaction = self.runtime.is_compaction(body)
         if compaction and session_id is None and session_key:
             mother = self.session_state.get(session_key)
             if mother is not None and mother.has_hooks:
                 session_id = session_key
                 if fp:
                     self.fingerprint_to_session[fp] = session_id
+
+        # Side question (`/btw`): reads the WHOLE main context (and the thread
+        # of the earlier side questions), but its answer never re-enters it —
+        # the call sits ON the main line without being a step OF it. Where it
+        # used to land depended on the CLI: cli 2.1.282 sends the main history
+        # as is, so the fingerprint already found the main session and it read
+        # as an ordinary round trip; cli 2.1.219 rewrote the history (no
+        # thinking), so it opened a synthetic child — SHARED with the
+        # suggestions and recaps forked from the same rewrite (measured: one
+        # `syn-` held suggestions, recaps and two side questions). Hence:
+        # - the header wins over the fingerprint, which may point to that
+        #   synthetic child (same hooked-parent guard as the compaction);
+        # - the fingerprint is NOT registered for the main session: with the
+        #   rewrite it is the suggestions' one, and claiming it would pull the
+        #   next suggestion into the main line (and `rehydrate` skips it too).
+        # Nor does it consume a pending prompt or open a turn: the user asked
+        # it on the side, the turn it falls in is the one the agent is in.
+        side = not compaction and self.runtime.is_side_question(body)
+        if side and session_key:
+            mother = self.session_state.get(session_key)
+            if mother is not None and mother.has_hooks:
+                session_id = session_key
 
         if session_id is None:
             session_id = f"syn-{fp[:12]}" if fp else f"syn-unknown-{id(record)}"
@@ -365,7 +397,7 @@ class Correlator:
         # trip — a NEW conversation by fingerprint, which has only this rule to
         # find its session until a tool call.
         merged_from: list[str] = []
-        if session_id.startswith("syn-") and messages and not compaction:
+        if session_id.startswith("syn-") and messages and not compaction and not side:
             last_message = self.runtime.last_user_message(messages)
             if last_message is not None:
                 real_sid = self._match_pending_prompt(last_message.get("content"), session_key)
@@ -381,7 +413,7 @@ class Correlator:
         state = self._state(session_id)
         if identity.get("parent_session_id"):
             state.parent_session_id = identity["parent_session_id"]
-        if fp:
+        if fp and not (side and session_id == session_key):
             state.fingerprints.add(fp)
         if tag:
             state.tag = tag
@@ -401,7 +433,8 @@ class Correlator:
                 state.parent_session_id = session_key
 
         # heuristic turns; never for a compaction — the summary instruction is
-        # not something the user typed
+        # not something the user typed — nor for a side question, asked while
+        # the turn goes on
         is_new_turn = False
         native_turn = identity.get("turn_id")
         if native_turn:
@@ -409,7 +442,7 @@ class Correlator:
                 state.turn_index += 1
                 state.turn_ids[native_turn] = state.turn_index
                 is_new_turn = True
-        if not native_turn and not state.has_hooks and not compaction:
+        if not native_turn and not state.has_hooks and not compaction and not side:
             last_message = self.runtime.last_user_message(messages) if messages else None
             if last_message is not None:
                 content = last_message.get("content")
@@ -441,7 +474,7 @@ class Correlator:
             "merged_from": merged_from,
             # what the caller stores in the event's `subkind`, wherever the
             # round trip landed (real session, or synthetic as a fallback)
-            "subkind": COMPACTION_SUBKIND if compaction else None,
+            "subkind": COMPACTION_SUBKIND if compaction else SIDE_QUESTION_SUBKIND if side else None,
         }
 
     # -- hook events ------------------------------------------------------

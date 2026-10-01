@@ -48,7 +48,8 @@ Only true model calls (`ProviderAdapter.is_model_call`: body with
 for an ordinary round trip, `compaction` for the call that summarizes the
 conversation, which the [correlation](/design/correlation.md) attributes
 to the session it compacts (`AgentRuntime.is_compaction`, False for a
-runtime that does not know the notion). The per-round-trip stats expose
+runtime that does not know the notion), `btw` for a side question,
+attributed to the session it reads (`AgentRuntime.is_side_question`). The per-round-trip stats expose
 it, like `status`, from a light column.
 
 Startup rehydration lives in `_rehydrate_correlator()`, a function of its

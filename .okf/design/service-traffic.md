@@ -3,7 +3,7 @@ type: Design Note
 title: Recognizing CLI service traffic
 description: The CLI spends model calls on its own machinery (safety, suggestions, titles, probes); each kind is told apart by discriminants read off the live DB, and named in the session title.
 tags: [service, sessions, recognition, teaching]
-generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-02T00:00:00Z }
 ---
 
 A synthetic session bound to a real parent is not a conversation: it is the
@@ -28,6 +28,7 @@ Measured on the live DB (624 round trips), never guessed. Encoded in
 | `agent sdk` | system opens with `You are a Claude agent, built on…Agent SDK` | 16 rt / 8 sessions |
 | `quota` | `max_tokens: 1` (the body is literally `"quota"`) | 16 rt / 5 sessions |
 | `compaction` | the LAST user message has a text block opening with `CRITICAL: Respond with TEXT ONLY…` and containing `Your task is to create a detailed summary of the conversation so far` | 4 rt / 3 sessions (2026-09-21, 1303 round trips scanned, no other hit) |
+| `btw` | the LAST user message has a text block opening with `<system-reminder>This is a side question from the user` | 6 rt / 3 sessions (2026-10-02, 1513 round trips scanned; 2 of them HTTP 400 attempts) |
 
 The two safety stages are the prompt's own vocabulary, not our naming: *"Stage
 1 does NOT apply user intent or ALLOW exceptions — stage 2 will handle
@@ -63,6 +64,31 @@ same reason it comes **before** `suggestions` and `title` in
 `service_label`: their markers are searched in the whole history, which a
 compaction call carries in full.
 
+# The side question is not service traffic either
+
+`/btw` is a question the user asks while the agent keeps working. Like the
+compaction it has a recognizer of its own (`AgentRuntime.is_side_question`,
+with `side_question_text` for the question and `side_question_hint` as the
+store's byte prefilter) and the [Correlator](/design/correlation.md)
+attributes the call to the session it reads, `subkind='btw'`. The `btw`
+label is the same kind of safety net as `compaction`, and comes right
+after it, before `suggestions`: measured, two of the three cli 2.1.219
+side questions sat in a synthetic child the labels called `suggestions`,
+because the suggestions and recaps forked from the same rewritten history
+share its fingerprint.
+
+The shape, measured on 6 round trips: the reminder opens its own text block
+in the LAST user message (only there counts: from the second side question
+on, the earlier ones are replayed in the history). cli 2.1.219 writes the
+question after `</system-reminder>` in the same block — sometimes after a
+block with the user's previous text — and appends a `role:"system"`
+message; cli 2.1.282 sends the question as a block of its own followed by
+`Never consult the advisor tool.`. System, tools, model and session header
+are the main line's; the cache writes go to the 5-minute tier (the main
+line writes 1h). `side_question_text` returns the question without the
+reminder, the trailer or other reminders; the summary keeps it as
+`btw_question` ([schema](/interfaces/sqlite-schema.md)).
+
 # Calls by data flow: where the advisor sits
 
 What separates service traffic from the conversation is not who makes the
@@ -75,6 +101,7 @@ call but where its data comes from and goes to:
 | sub-agent | a task written by the parent | one `tool_result` in the parent | a child session |
 | **compaction call** | the WHOLE main context | **replaces** the main context | the session's line, `subkind='compaction'` |
 | **advisor call** | the WHOLE main context | **re-enters** the main context as a block | **inside** a round trip of the line |
+| **side question (`/btw`)** | the WHOLE main context + the thread of the earlier side questions | **no** — stays in the side thread, never in the main context | the session's line, `subkind='btw'`, but **outside** the main context |
 
 The advisor is of the compaction's family — whole context in, result back
 into the context — but it is not even a request of its own: it is a
@@ -179,6 +206,8 @@ their own (`_migrate_compaction_calls_locked`, see
 the session they compact, deleting the synthetic session it empties. The
 `compaction` label is therefore left to the calls that cannot be moved
 (the parent is not a row of `sessions`) and to the live edge case above.
+The side questions are moved the same way, also before the labels
+(`_migrate_side_questions_locked`).
 
 Measured on a copy of a real DB (155 MB, 2026-07-28): 0.6 s, 12 of 15 service
 sessions relabelled (8 `title`, 3 `security 2`, 1 `quota`), the other 3
@@ -187,6 +216,13 @@ real title (`Explore`, tags) are not touched. The cost of later starts is
 proportional to what is left unrecognized, not to the DB.
 
 # Limits
+
+- Other calls of the CLI read the main context and answer outside it too,
+  and are not recognized as such: the **suggestion** (`[SUGGESTION MODE`)
+  and the **recap** (`The user stepped away and is coming back…`). With
+  cli 2.1.282 they share the main fingerprint and show up on the main line
+  as ordinary round trips (measured: 8 round trips in 6 sessions). Not
+  handled yet.
 
 - Recognition is by prefix on the prompts and by marker: a rewording of the
   opening words of a service prompt makes the traffic fall back to `service`

@@ -181,6 +181,106 @@ def test_other_runtimes_may_ignore_the_question():
     assert OpencodeRuntime().service_label(body(SECURITY, stop=["</severity>"])) is None
 
 
+# -- side question (/btw) ----------------------------------------------------
+
+# The reminder as measured (abridged): a text block of the LAST user message
+# opens with it. cli 2.1.282 sends the question as a block of its own, then a
+# trailer; cli 2.1.219 writes the question after `</system-reminder>`, in the
+# same block (and in a plain-string message once).
+BTW_REMINDER = (
+    "<system-reminder>This is a side question from the user. You must answer this question"
+    " directly in a single response.\n\nIMPORTANT CONTEXT:\n- You are a separate, lightweight"
+    " agent spawned to answer this one question\n…\n- You have NO tools available…"
+    "</system-reminder>"
+)
+HISTORY = [
+    {"role": "user", "content": [{"type": "text", "text": "first prompt"}]},
+    {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
+]
+
+
+def btw_new(question="what did the fix change?"):
+    """cli 2.1.282: reminder, question, trailer — three blocks."""
+    return HISTORY + [{"role": "user", "content": [
+        {"type": "text", "text": BTW_REMINDER + "\n\n"},
+        {"type": "text", "text": question + "\n"},
+        {"type": "text", "text": "Never consult the advisor tool."},
+    ]}]
+
+
+def btw_old(question="what is the problem?"):
+    """cli 2.1.219: the question inside the reminder's block, after the
+    user's previous text; Claude Code then appends a role:"system" message."""
+    return HISTORY + [
+        {"role": "user", "content": [
+            {"type": "text", "text": "go on\n"},
+            {"type": "text", "text": BTW_REMINDER + "\n\n" + question},
+        ]},
+        {"role": "system", "content": "deferred tools reminder"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "case, messages, expected, question",
+    [
+        ("cli 2.1.282: three blocks", btw_new(), True, "what did the fix change?"),
+        ("cli 2.1.219: question after the reminder", btw_old(), True, "what is the problem?"),
+        (
+            "cli 2.1.219: plain-string message",
+            HISTORY + [{"role": "user", "content": BTW_REMINDER + "\n\nhow will it show?"}],
+            True,
+            "how will it show?",
+        ),
+        (
+            "the second side question: the first one sits in the history too",
+            btw_new("first?") + [{"role": "assistant", "content": "answer"}] + btw_new("second?")[-1:],
+            True,
+            "second?",
+        ),
+        (
+            "the reminder only in the HISTORY: the main line after an old-style thread",
+            btw_new() + [{"role": "assistant", "content": "answer"}] + user("ordinary prompt"),
+            False,
+            None,
+        ),
+        (
+            "a conversation about /btw quoting the reminder mid-block",
+            user("x" * 400 + BTW_REMINDER),
+            False,
+            None,
+        ),
+        ("ordinary conversation", user("ping"), False, None),
+        ("no messages", [], False, None),
+    ],
+)
+def test_is_side_question(case, messages, expected, question):
+    runtime = ClaudeCodeRuntime()
+    request_body = body(CLAUDE_CODE, messages=messages)
+    assert runtime.is_side_question(request_body) is expected, case
+    assert runtime.side_question_text(request_body) == question, case
+
+
+def test_is_side_question_survives_a_malformed_body():
+    runtime = ClaudeCodeRuntime()
+    for bad in (None, {"messages": "nope"}, {"messages": [{"role": "user", "content": None}]}):
+        assert runtime.is_side_question(bad) is False
+        assert runtime.side_question_text(bad) is None
+
+
+def test_side_question_is_labelled_before_the_markers_of_its_history():
+    """It carries the whole history, where a suggestion marker may sit: left in
+    a synthetic session, it must read `btw`, not `suggestions`."""
+    messages = user("[SUGGESTION MODE: Suggest what the user might…]") + btw_old()
+    assert ClaudeCodeRuntime().service_label(body(CLAUDE_CODE, messages=messages)) == "btw"
+
+
+def test_other_runtimes_have_no_side_question():
+    from agentspy_server.runtimes.opencode import OpencodeRuntime
+
+    assert OpencodeRuntime().is_side_question(body(CLAUDE_CODE, messages=btw_new())) is False
+    assert OpencodeRuntime().side_question_text(body(CLAUDE_CODE, messages=btw_new())) is None
+
+
 # -- persistence: the label must not regress -------------------------------
 
 

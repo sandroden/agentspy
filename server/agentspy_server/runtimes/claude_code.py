@@ -37,6 +37,17 @@ _TITLE_MARKER = "<session>"
 _COMPACTION_OPENING = "Respond with TEXT ONLY"
 _COMPACTION_TASK = "Your task is to create a detailed summary of the conversation so far"
 
+# The side question (`/btw`) is the main conversation with a reminder appended to
+# the LAST user message, as a text block opening with this sentence, and then
+# the question the user typed. Measured on the live DB (6 round trips,
+# 2026-10-02): cli 2.1.219 writes the question in the same block, after
+# `</system-reminder>`; cli 2.1.282 sends it as a block of its own, followed by
+# a third block with the trailer below. The reminder says what the call is: "a
+# separate, lightweight agent", "You have NO tools available", one response.
+_SIDE_QUESTION_MARKER = "<system-reminder>This is a side question from the user"
+_SIDE_QUESTION_TRAILER = "Never consult the advisor tool."
+_REMINDER_CLOSE = "</system-reminder>"
+
 # The marker opens its block; scanning the whole transcript (tens of thousands
 # of characters per request) to find it elsewhere would cost more than it gives.
 _MARKER_WINDOW = 200
@@ -102,6 +113,7 @@ class ClaudeCodeRuntime(AgentRuntime):
     hook_session_start = "SessionStart"
     hook_pre_compact = "PreCompact"
     compaction_hint = _COMPACTION_TASK
+    side_question_hint = "This is a side question from the user"
 
     # The tool_use id of the API conversation travels in the params._meta of
     # the JSON-RPC tools/call towards the MCP servers.
@@ -209,6 +221,64 @@ class ClaudeCodeRuntime(AgentRuntime):
                 return True
         return False
 
+    def _last_user_texts(self, body: Any) -> list[str]:
+        """The text blocks of the last user message (a plain string counts as
+        one block); [] for a malformed body."""
+        if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+            return []
+        last = self.last_user_message(body["messages"])
+        if last is None:
+            return []
+        content = last.get("content")
+        blocks = content if isinstance(content, list) else [content]
+        texts = []
+        for block in blocks:
+            if isinstance(block, dict):
+                text = block.get("text") if block.get("type") == "text" else None
+            else:
+                text = block
+            if isinstance(text, str):
+                texts.append(text)
+        return texts
+
+    def _side_question_tail(self, body: Any) -> list[str] | None:
+        """The text blocks of the last user message from the side-question
+        reminder onwards, or None if that message carries none."""
+        texts = self._last_user_texts(body)
+        for i, text in enumerate(texts):
+            if _SIDE_QUESTION_MARKER in text[:_MARKER_WINDOW]:
+                return texts[i:]
+        return None
+
+    def is_side_question(self, body: Any) -> bool:
+        """True for the call that answers a `/btw` question.
+
+        Stateless and read off the LAST user message only, like
+        ``is_compaction``: from the second side question of a session on, the
+        earlier ones may sit in the history (the thread of side questions is
+        replayed to the next one), and a conversation ABOUT `/btw` quotes the
+        reminder elsewhere. Only a block that OPENS with the reminder counts.
+        """
+        return self._side_question_tail(body) is not None
+
+    def side_question_text(self, body: Any) -> str | None:
+        """The question as the user typed it: what follows the reminder in its
+        own block (cli 2.1.219) and the text blocks after it (cli 2.1.282),
+        without the advisor trailer and other reminders. None when the request
+        is not a side question or the question cannot be found."""
+        tail = self._side_question_tail(body)
+        if tail is None:
+            return None
+        head = tail[0]
+        close = head.find(_REMINDER_CLOSE)
+        parts = [head[close + len(_REMINDER_CLOSE):] if close != -1 else ""]
+        parts += [
+            t for t in tail[1:]
+            if t.strip() != _SIDE_QUESTION_TRAILER and not self.is_system_reminder(t.lstrip())
+        ]
+        question = "\n".join(p.strip() for p in parts if p.strip())
+        return question or None
+
     def service_label(self, body: Any) -> str | None:
         """Which piece of CLI machinery this request belongs to.
 
@@ -217,9 +287,9 @@ class ClaudeCodeRuntime(AgentRuntime):
         matters — the safety monitor is recognized by its own system prompt,
         while suggestions run on the SAME `You are Claude Code…` prompt as a
         real conversation and are only told apart by the marker in the
-        messages. The compaction comes before those two: it is read off the
-        last user message only, while their markers are searched in the WHOLE
-        history — which a compaction call carries in full.
+        messages. The compaction and the side question come before those two:
+        they are read off the last user message only, while their markers are
+        searched in the WHOLE history — which both calls carry in full.
         """
         if not isinstance(body, dict):
             return None
@@ -251,6 +321,12 @@ class ClaudeCodeRuntime(AgentRuntime):
         # while its parent was not yet known via hooks.
         if self.is_compaction(body):
             return "compaction"
+
+        # Same reason, same place: a side question carries the whole history,
+        # where the suggestion and title markers may well sit. It is attributed
+        # to the session it reads; this label names a call that could not be.
+        if self.is_side_question(body):
+            return "btw"
 
         if _has_marker(body, _SUGGESTION_MARKER):
             return "suggestions"

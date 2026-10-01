@@ -60,6 +60,9 @@ class AgentRuntime(ABC):
     # lets the store prefilter stored payloads without parsing them.
     # Empty = the runtime has no compaction call.
     compaction_hint: str = ""
+    # Same, for the side question asked while the agent works (see
+    # ``is_side_question``). Empty = the runtime has no side questions.
+    side_question_hint: str = ""
     # Key with which the runtime passes the tool_use id inside the JSON-RPC tools/call.
     mcp_tool_use_id_key: str = ""
     # Prefix of the reminder blocks the runtime puts alongside the user prompt.
@@ -151,6 +154,22 @@ class AgentRuntime(ABC):
         can ignore the question: its traffic is correlated as before.
         """
         return False
+
+    def is_side_question(self, body: Any) -> bool:
+        """True if the request answers a question the user asked ON THE SIDE
+        (Claude Code's ``/btw``) while the main agent keeps working.
+
+        Its input is the whole main context (plus the earlier side questions of
+        the session), but its answer never re-enters the main context: it is a
+        call ON the main line, not a step OF it. Concrete (returns False) so a
+        runtime without the notion is correlated as before.
+        """
+        return False
+
+    def side_question_text(self, body: Any) -> str | None:
+        """The question the user typed, for a side-question request; None
+        otherwise (or for a runtime without the notion)."""
+        return None
 
     def extract_artifact_content(self, body: Any, key: str) -> dict[str, Any] | None:
         """Content of a single artifact of the request, for the "read it" view.

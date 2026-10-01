@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .correlate import COMPACTION_SUBKIND, fingerprint, fingerprint_inputs
+from .correlate import COMPACTION_SUBKIND, SIDE_QUESTION_SUBKIND, fingerprint, fingerprint_inputs
 from .providers import ProviderAdapter, get_provider
 from .request_view import request_view
 from .runtimes import AgentRuntime, get_runtime
@@ -287,6 +287,13 @@ def build_summary(
         advisor = provider.advisor_summary((payload or {}).get("response")) if provider else None
         if advisor:
             summary["advisor"] = advisor
+        # The question of a side question (`/btw`): `input_snippet` is the
+        # FIRST user message, here the opening of the whole main conversation.
+        # Same rule as the advisor: the key exists only on those round trips,
+        # every other summary is unchanged — see ``_migrate_side_questions_locked``.
+        body = request_view(payload or {})
+        if runtime.is_side_question(body):
+            summary["btw_question"] = (runtime.side_question_text(body) or "")[:500]
     elif kind == "hook":
         if runtime.native_child_sessions and (payload or {}).get("turn_id"):
             summary["turn_id"] = payload["turn_id"]
@@ -364,8 +371,12 @@ class Store:
             self._migrate_cache_tiers_locked()
             # before the labels: the sessions it empties need no relabelling
             self._migrate_compaction_calls_locked()
-            self._migrate_service_labels_locked()
+            # level 1 of user_version, then level 2: in this order
             self._migrate_advisor_summaries_locked()
+            # before the labels, like the compaction: no relabelling of the
+            # sessions it empties
+            self._migrate_side_questions_locked()
+            self._migrate_service_labels_locked()
             self._migrate_policy_claude_md_locked()
             self._conn.commit()
         # The DB can contain prompts/responses in clear text: we restrict the
@@ -546,51 +557,11 @@ class Store:
             if not runtime.is_compaction(request_body):
                 continue  # the hint alone: e.g. a conversation quoting the instruction
 
-            old_session, new_session = row["session_id"], row["parent_id"] or row["session_id"]
-            key = _dedup_key(
-                new_session, "round_trip", COMPACTION_SUBKIND,
-                row["ts_start"], row["ts_end"], row["payload"],
+            self._attribute_to_main_line_locked(
+                event_id, row["session_id"], row["parent_id"], row["ts_start"], row["ts_end"],
+                row["payload"], COMPACTION_SUBKIND, counts, emptied,
             )
-            if self._conn.execute(
-                "SELECT 1 FROM events WHERE dedup_key = ? AND id != ?", (key, event_id)
-            ).fetchone():
-                self._conn.execute("DELETE FROM event_summaries WHERE event_id = ?", (event_id,))
-                self._conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
-                counts["duplicates"] += 1
-            elif new_session == old_session:
-                self._conn.execute(
-                    "UPDATE events SET subkind = ?, dedup_key = ? WHERE id = ?",
-                    (COMPACTION_SUBKIND, key, event_id),
-                )
-                counts["flagged"] += 1
-                continue
-            else:
-                self._conn.execute(
-                    "UPDATE events SET session_id = ?, subkind = ?, dedup_key = ?,"
-                    " turn_index = COALESCE("
-                    "  (SELECT t.turn_index FROM events t WHERE t.session_id = ?"
-                    "    AND t.ts_start <= ? AND t.turn_index IS NOT NULL"
-                    "    ORDER BY t.ts_start DESC, t.id DESC LIMIT 1), turn_index)"
-                    " WHERE id = ?",
-                    (new_session, COMPACTION_SUBKIND, key, new_session, row["ts_start"], event_id),
-                )
-                # the parent's span covers the call it now owns
-                self._conn.execute(
-                    "UPDATE sessions SET started_at = MIN(COALESCE(started_at, ?), ?),"
-                    " ended_at = MAX(COALESCE(ended_at, ?), ?) WHERE id = ?",
-                    (row["ts_start"], row["ts_start"], row["ts_end"], row["ts_end"], new_session),
-                )
-                counts["moved"] += 1
-            emptied.add(old_session)
-
-        for session_id in emptied:
-            cur = self._conn.execute(
-                "DELETE FROM sessions WHERE id = ? AND id LIKE 'syn-%'"
-                " AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = ?)"
-                " AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.parent_session_id = ?)",
-                (session_id, session_id, session_id),
-            )
-            counts["sessions_removed"] += cur.rowcount
+        counts["sessions_removed"] = self._drop_emptied_synthetic_locked(emptied)
 
         if counts["duplicates"]:
             logger.warning(
@@ -604,6 +575,78 @@ class Store:
                 " sessions removed", counts,
             )
         return counts
+
+    def _attribute_to_main_line_locked(
+        self,
+        event_id: int,
+        session_id: str,
+        parent_id: str | None,
+        ts_start: float | None,
+        ts_end: float | None,
+        payload_text: str,
+        subkind: str,
+        counts: dict[str, int],
+        emptied: set[str],
+    ) -> None:
+        """Puts ONE recognized call on the main line, lock already taken: the
+        part shared by the compaction and side-question migrations.
+
+        ``parent_id`` is the parent of a synthetic session (None for a call
+        already on the real session, which is only flagged). A moved row takes
+        the parent's turn at that moment (the latest turn the parent had
+        reached) and a recomputed ``dedup_key``: the key includes session and
+        subkind, and a re-ingest of the same call through today's correlation
+        must collide with this row, not duplicate it. Should the new key
+        already exist — that very duplicate — the candidate is the copy and is
+        removed, loudly. The summaries are keyed by event id and follow the row.
+        """
+        new_session = parent_id or session_id
+        key = _dedup_key(new_session, "round_trip", subkind, ts_start, ts_end, payload_text)
+        if self._conn.execute(
+            "SELECT 1 FROM events WHERE dedup_key = ? AND id != ?", (key, event_id)
+        ).fetchone():
+            self._conn.execute("DELETE FROM event_summaries WHERE event_id = ?", (event_id,))
+            self._conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+            counts["duplicates"] += 1
+        elif new_session == session_id:
+            self._conn.execute(
+                "UPDATE events SET subkind = ?, dedup_key = ? WHERE id = ?",
+                (subkind, key, event_id),
+            )
+            counts["flagged"] += 1
+            return
+        else:
+            self._conn.execute(
+                "UPDATE events SET session_id = ?, subkind = ?, dedup_key = ?,"
+                " turn_index = COALESCE("
+                "  (SELECT t.turn_index FROM events t WHERE t.session_id = ?"
+                "    AND t.ts_start <= ? AND t.turn_index IS NOT NULL"
+                "    ORDER BY t.ts_start DESC, t.id DESC LIMIT 1), turn_index)"
+                " WHERE id = ?",
+                (new_session, subkind, key, new_session, ts_start, event_id),
+            )
+            # the parent's span covers the call it now owns
+            self._conn.execute(
+                "UPDATE sessions SET started_at = MIN(COALESCE(started_at, ?), ?),"
+                " ended_at = MAX(COALESCE(ended_at, ?), ?) WHERE id = ?",
+                (ts_start, ts_start, ts_end, ts_end, new_session),
+            )
+            counts["moved"] += 1
+        emptied.add(session_id)
+
+    def _drop_emptied_synthetic_locked(self, candidates: set[str]) -> int:
+        """Deletes the synthetic sessions a migration left with no events (and
+        no children); returns how many."""
+        removed = 0
+        for session_id in candidates:
+            cur = self._conn.execute(
+                "DELETE FROM sessions WHERE id = ? AND id LIKE 'syn-%'"
+                " AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = ?)"
+                " AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.parent_session_id = ?)",
+                (session_id, session_id, session_id),
+            )
+            removed += cur.rowcount
+        return removed
 
     def _migrate_service_labels_locked(self) -> None:
         """Relabels the service sessions already recorded, lock already taken.
@@ -698,8 +741,9 @@ class Store:
 
     # ``PRAGMA user_version`` = level of the one-shot re-summarizations already
     # applied to this DB (monotonic; 0 on a DB that never saw one). Level 1:
-    # the advisor record.
+    # the advisor record. Level 2: the side questions (`/btw`).
     _RESUMMARIZED_ADVISOR = 1
+    _RESUMMARIZED_SIDE_QUESTIONS = 2
 
     def _migrate_advisor_summaries_locked(self) -> dict[str, int]:
         """Gives the round trips already recorded their ``advisor`` record, lock
@@ -774,11 +818,105 @@ class Store:
                     (json.dumps(summary, ensure_ascii=False), event_id),
                 )
                 counts["resummarized"] += 1
-        self._conn.execute(f"PRAGMA user_version = {self._RESUMMARIZED_ADVISOR}")
+        # max: the level is monotonic, a later one-shot may already be applied
+        self._conn.execute(f"PRAGMA user_version = {max(level, self._RESUMMARIZED_ADVISOR)}")
         if counts["scanned"]:
             logger.info(
                 "agentspy: advisor migration: %(scanned)d round trips looked at,"
                 " %(resummarized)d carry an advisor call (%(hits)d mention it)", counts,
+            )
+        return counts
+
+    def _migrate_side_questions_locked(self) -> dict[str, int]:
+        """Flags the side questions (`/btw`) already recorded and puts them on
+        the session they read, lock already taken. What
+        ``Correlator.correlate_round_trip`` now does live.
+
+        Before, where a side question landed depended on the CLI: with cli
+        2.1.282 it sat on the main session as an ordinary round trip (same
+        fingerprint), with cli 2.1.219 in a synthetic child it shared with the
+        suggestions and recaps (rewritten history, hence a fingerprint of its
+        own). Neither case is told apart by a light column: the first is any
+        round trip of a real session, the second hides in a session the
+        labels call `suggestions`. So, like the advisor record, the payloads
+        are looked at ONCE (level 2 of ``PRAGMA user_version``), one at a time,
+        read as BLOB, with a byte-substring test
+        (``AgentRuntime.side_question_hint``) before any JSON parsing;
+        ``is_side_question`` has the last word. A hit is moved (or flagged in
+        place) with ``_attribute_to_main_line_locked`` — the compaction rules,
+        turn and ``dedup_key`` included — and re-summarized, so its summary gets
+        the ``btw_question`` it would get at ingest. Synthetic sessions left
+        empty are deleted. Must run AFTER the advisor migration: on a DB at
+        level 0 reaching level 2 first would skip the advisor's scan.
+
+        Not covered, as for the advisor: a side question recorded by an older
+        collector after the level was set stays as it was.
+        """
+        counts = {"scanned": 0, "moved": 0, "flagged": 0, "duplicates": 0, "sessions_removed": 0}
+        runtime = self.runtime
+        hint = runtime.side_question_hint.encode("utf-8")
+        if not hint:
+            return counts  # a runtime without side questions
+        level = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if level >= self._RESUMMARIZED_SIDE_QUESTIONS:
+            return counts
+        candidates = self._conn.execute(
+            "SELECT id FROM events WHERE kind = 'round_trip' AND subkind IS NULL"
+            " AND payload IS NOT NULL ORDER BY id"
+        ).fetchall()
+        emptied: set[str] = set()
+        for event_id in [r["id"] for r in candidates]:
+            # one payload at a time: the big sessions carry MBs per round trip
+            blob = self._conn.execute(
+                "SELECT CAST(payload AS BLOB) FROM events WHERE id = ?", (event_id,)
+            ).fetchone()[0]
+            counts["scanned"] += 1
+            if not blob or hint not in blob:
+                continue
+            payload_text = blob.decode("utf-8")
+            del blob
+            try:
+                payload = json.loads(payload_text)
+                body = request_view(payload)
+            except (ValueError, AttributeError):
+                continue
+            if not runtime.is_side_question(body):
+                continue  # the hint alone: e.g. a conversation about /btw
+            row = self._conn.execute(
+                "SELECT e.session_id, e.ts_start, e.ts_end, p.id AS parent_id"
+                " FROM events e LEFT JOIN sessions s ON s.id = e.session_id"
+                " LEFT JOIN sessions p ON p.id = s.parent_session_id AND s.id LIKE 'syn-%'"
+                " WHERE e.id = ?",
+                (event_id,),
+            ).fetchone()
+            self._attribute_to_main_line_locked(
+                event_id, row["session_id"], row["parent_id"], row["ts_start"], row["ts_end"],
+                payload_text, SIDE_QUESTION_SUBKIND, counts, emptied,
+            )
+            # the summary carries the question; a missing or outdated one is
+            # left to the lazy backfill, which builds it anyway
+            self._conn.execute(
+                "UPDATE event_summaries SET summary = ? WHERE event_id = ? AND version = ?",
+                (
+                    json.dumps(
+                        build_summary("round_trip", SIDE_QUESTION_SUBKIND, payload, runtime, self.provider),
+                        ensure_ascii=False,
+                    ),
+                    event_id, SUMMARY_VERSION,
+                ),
+            )
+        counts["sessions_removed"] = self._drop_emptied_synthetic_locked(emptied)
+        self._conn.execute(f"PRAGMA user_version = {self._RESUMMARIZED_SIDE_QUESTIONS}")
+        if counts["duplicates"]:
+            logger.warning(
+                "agentspy: side-question migration: removed %d side questions already present,"
+                " byte-identical, on the session they read", counts["duplicates"],
+            )
+        if counts["scanned"]:
+            logger.info(
+                "agentspy: side-question migration: %(scanned)d round trips looked at,"
+                " %(moved)d side questions moved to the main session, %(flagged)d flagged in"
+                " place, %(sessions_removed)d empty synthetic sessions removed", counts,
             )
         return counts
 
@@ -1228,6 +1366,8 @@ class Store:
             # None, or the advisor call made inside this round trip (a second
             # model re-reading the whole transcript): in no token column
             "advisor": summary.get("advisor"),
+            # None, or the question of a side question (subkind 'btw')
+            "btw_question": summary.get("btw_question"),
         }
 
     def response_record(self, response_id: str) -> dict | None:
@@ -1347,8 +1487,10 @@ class Store:
             stats.append(
                 {
                     "event_id": row["id"],
-                    # None, or 'compaction' for the call that summarizes the
-                    # conversation: a point of the series, but not an ordinary one
+                    # None, 'compaction' for the call that summarizes the
+                    # conversation (a point of the series, but not an ordinary
+                    # one), 'btw' for a side question (NOT a point of the series:
+                    # it reads the main context, its answer stays out of it)
                     "subkind": row["subkind"],
                     "turn_index": row["turn_index"],
                     "ts_start": row["ts_start"],
@@ -1375,6 +1517,8 @@ class Store:
                     # None, or the advisor call made inside this round trip: its
                     # tokens are NOT in the columns above (the main model's context)
                     "advisor": summary.get("advisor"),
+                    # None, or the question of a side question (subkind 'btw')
+                    "btw_question": summary.get("btw_question"),
                 }
             )
         return stats

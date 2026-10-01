@@ -23,7 +23,7 @@ sessions(id TEXT PK,            -- native session/thread ID or synthetic syn-<fp
 events(id INTEGER PK,
        session_id TEXT, kind TEXT,     -- round_trip | hook | mcp
        subkind TEXT,                   -- hook: hook_event_name; mcp: <server>:<method>;
-                                       -- round_trip: NULL, or 'compaction'
+                                       -- round_trip: NULL, 'compaction' or 'btw'
        turn_index INTEGER, agent_id TEXT,
        ts_start REAL, ts_end REAL, ttfb_s REAL,
        model TEXT, status INTEGER, stop_reason TEXT,
@@ -58,7 +58,9 @@ needed by incremental ingest (see below).
   the fields are derived: `snippet`; for round trips `tool_uses`,
   `input_snippet`, `system_chars`, `tools_chars`, `messages_chars`,
   `artifacts` (inventory, never the content), `advisor` (only when the
-  round trip ran one, see below), plus what the
+  round trip ran one, see below), `btw_question` (only on a side question:
+  the question the user typed, 500 chars at most — `input_snippet` there is
+  the opening of the whole main conversation), plus what the
   [rehydration](/design/correlation.md) needs — `fingerprint` (already
   computed, `null` without a user message) and `tool_use_ids`; for hooks
   `tool_hint` and, on `UserPromptSubmit`, the WHOLE `prompt` (the
@@ -104,7 +106,8 @@ concurrent reads of the big session (was ~8 GB).
 
 Unused by round trips until the compaction call: `'compaction'` flags the
 request with which the runtime summarizes the conversation (see
-[correlation](/design/correlation.md), rule 6); every other round trip
+[correlation](/design/correlation.md), rule 6), `'btw'` the side question
+the user asked while the agent worked (rule 7); every other round trip
 keeps `NULL`. It reuses the existing column on purpose — **never add
 columns to `events`** (a column added after `payload` sits behind its
 overflow chain) — and it is a light column: `/events` and `/stats` expose
@@ -191,6 +194,44 @@ monotonic *level of the one-shot re-summarizations applied to this DB*
   trip recorded by an **older** version of the code *after* the level was
   set (an old collector still running next to a newer
   `agentspy-backfill`) keeps a summary without the record.
+
+# Side-question migration
+
+`_migrate_side_questions_locked` (store startup) brings the recorded side
+questions (`/btw`) in line with what the [Correlator](/design/correlation.md)
+now does live (rule 7): flagged `subkind='btw'`, on the session they read,
+with `btw_question` in their summary. The compaction's way of choosing
+candidates on light columns does not work here — a cli 2.1.282 side
+question is an unflagged round trip of a real session like any other, a
+cli 2.1.219 one hides in a synthetic child the labels call `suggestions`
+— so it follows the advisor instead: the payloads are looked at **once**,
+and `PRAGMA user_version` level **2** records it.
+
+- Candidates: every unflagged round trip with a payload, one at a time as
+  BLOB, with a byte-substring test (`AgentRuntime.side_question_hint`)
+  before any JSON parsing; `is_side_question` has the last word.
+- A hit is moved (child of a synthetic session with a parent row) or
+  flagged in place by `_attribute_to_main_line_locked`, the part now
+  shared with the compaction migration — the parent's turn at that
+  `ts_start`, the recomputed `dedup_key`, a byte-identical copy removed —
+  then re-summarized with `build_summary` if its summary is current (a
+  missing or outdated one is left to the lazy backfill, which builds the
+  field anyway). Synthetic sessions left empty are deleted
+  (`_drop_emptied_synthetic_locked`, shared too).
+- Order: after the advisor migration (level 1), so a DB at level 0 does
+  not skip the advisor's scan; before the labels, like the compaction. The
+  advisor migration now writes `max(level, 1)`: the level is monotonic.
+- No `SUMMARY_VERSION` bump: the key exists only on side questions, every
+  other summary is byte-identical.
+- Measured on a `.backup` copy of the live DB (1 GB, 1509 unflagged round
+  trips, 2026-10-02): first start +2.2 s (4.4 s against 2.2 s), 5 calls
+  moved (2403 to `9a8687e3…`; 3156/3160 and 3196/3206 — two HTTP 400
+  attempts and their retries — to `20103e96…`), 1 flagged in place (4205),
+  1 synthetic session removed (`syn-f155eda80345`; the two others still
+  hold suggestions and recaps); later starts read no payload.
+- Skipped by a runtime with no `side_question_hint` (opencode, codex).
+  Blind spot, as for the advisor: a side question recorded by an older
+  collector after the level was set stays unflagged.
 
 # Organization CLAUDE.md: relabel on light data
 

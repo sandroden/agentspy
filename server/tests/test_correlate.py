@@ -656,3 +656,126 @@ def test_compaction_fingerprint_survives_a_restart(tmp_path):
     assert info["turn_index"] == 3
     assert info["subkind"] == "compaction"
     store.close()
+
+
+# -- side question (/btw) ----------------------------------------------------
+
+BTW_REMINDER = (
+    "<system-reminder>This is a side question from the user. You must answer this question"
+    " directly in a single response. … You have NO tools available …</system-reminder>"
+)
+
+
+def _btw_rt(session_key, *, system="sys", first="first prompt", question="what changed?"):
+    """A side question: the main history with the reminder and the question as
+    the last user message (cli 2.1.282 shape: same `system` as the main line,
+    hence the same fingerprint; another `system` stands for cli 2.1.219, which
+    rewrote the history)."""
+    return {
+        "request": {
+            "headers": {"x-claude-code-session-id": session_key},
+            "body": {
+                "system": system,
+                "messages": [
+                    {"role": "user", "content": first},
+                    {"role": "assistant", "content": "done"},
+                    {"role": "user", "content": [
+                        {"type": "text", "text": BTW_REMINDER},
+                        {"type": "text", "text": question},
+                        {"type": "text", "text": "Never consult the advisor tool."},
+                    ]},
+                ],
+            },
+        },
+        "response": {"message": {"content": [{"type": "text", "text": "It changed…"}]}},
+    }
+
+
+def _hooked_main(correlator, session="real-1", prompt="first prompt"):
+    correlator.correlate_hook(
+        {"session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": prompt}
+    )
+    main = correlator.correlate_round_trip(_rt(session, "sys", prompt))
+    assert main["session_id"] == session
+    return main
+
+
+def test_side_question_with_the_main_fingerprint_is_flagged_in_its_turn():
+    """cli 2.1.282: same system and first message, so the fingerprint already
+    finds the main session — the call used to read as an ordinary round trip."""
+    correlator = Correlator()
+    _hooked_main(correlator)
+    correlator.correlate_hook({"session_id": "real-1", "hook_event_name": "Stop"})
+
+    info = correlator.correlate_round_trip(_btw_rt("real-1"))
+    assert info["session_id"] == "real-1"
+    assert info["subkind"] == "btw"
+    assert info["turn_index"] == 1 and info["is_new_turn"] is False
+    assert info["is_new_session"] is False and info["merged_from"] == []
+
+
+def test_side_question_with_a_rewritten_history_reaches_the_main_session():
+    """cli 2.1.219: another fingerprint, which the suggestions forked from the
+    same rewrite share. The header names the session; the fingerprint is not
+    claimed, so the next suggestion still goes to its synthetic child."""
+    correlator = Correlator()
+    _hooked_main(correlator)
+
+    suggestion = correlator.correlate_round_trip(_rt("real-1", "sys-rewritten", "first prompt"))
+    assert suggestion["session_id"].startswith("syn-")
+
+    info = correlator.correlate_round_trip(_btw_rt("real-1", system="sys-rewritten"))
+    assert info["session_id"] == "real-1"
+    assert info["subkind"] == "btw"
+
+    after = correlator.correlate_round_trip(_rt("real-1", "sys-rewritten", "first prompt"))
+    assert after["session_id"] == suggestion["session_id"]
+    assert after["subkind"] is None
+
+
+def test_side_question_leaves_the_pending_prompt_and_the_turn_alone():
+    """The question is not a prompt of the main line: a pending prompt stays for
+    the round trip that answers it, and no heuristic turn is opened."""
+    correlator = Correlator()
+    _hooked_main(correlator)
+    correlator.correlate_hook(
+        {"session_id": "real-1", "hook_event_name": "UserPromptSubmit", "prompt": "next"}
+    )
+    correlator.correlate_round_trip(_btw_rt("real-1", system="other", question="next"))
+
+    main = correlator.correlate_round_trip(_rt("real-1", "sys-2", "next"))
+    assert main["session_id"] == "real-1"
+    assert main["turn_index"] == 2
+
+
+def test_side_question_without_a_hooked_parent_degrades_to_synthetic():
+    correlator = Correlator()
+    info = correlator.correlate_round_trip(_btw_rt("never-seen"))
+    assert info["session_id"].startswith("syn-")
+    assert info["subkind"] == "btw"
+    assert info["is_new_turn"] is False and info["turn_index"] == 0
+
+
+def test_side_question_fingerprint_is_not_restored_after_a_restart(tmp_path):
+    """Rehydration maps the stored fingerprints to their sessions: a side
+    question's one must stay unclaimed there too, as it is live."""
+    from agentspy_server.store import Store
+
+    store = Store(tmp_path / "t.db")
+    store.upsert_session("real-1", started_at=1.0)
+    store.insert_event(
+        session_id="real-1", kind="hook", subkind="UserPromptSubmit", turn_index=1, ts_start=1.0,
+        payload={"session_id": "real-1", "hook_event_name": "UserPromptSubmit", "prompt": "p"},
+    )
+    store.insert_event(
+        session_id="real-1", kind="round_trip", subkind="btw", turn_index=1,
+        ts_start=2.0, ts_end=3.0, payload=_btw_rt("real-1", system="sys-rewritten"),
+    )
+
+    correlator = Correlator()
+    snap = store.rehydration_snapshot(0)
+    correlator.rehydrate(snap["sessions"], snap["events"])
+    suggestion = correlator.correlate_round_trip(_rt("real-1", "sys-rewritten", "first prompt"))
+    assert suggestion["session_id"].startswith("syn-")
+    assert correlator.correlate_round_trip(_btw_rt("real-1", system="sys-rewritten"))["session_id"] == "real-1"
+    store.close()

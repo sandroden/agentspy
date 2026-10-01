@@ -4,9 +4,7 @@ title: Traffic ↔ session correlation
 description: How the proxy round trips (without a session_id) are assigned to sessions, turns and subagents — the most delicate part of the backend.
 resource: server/agentspy_server/correlate.py
 tags: [correlation, sessions, subagents]
-generated:
-  by: codex/gpt-6
-  at: 2026-09-22T00:00:00Z
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-02T00:00:00Z }
 ---
 
 The traffic that crosses the proxy carries no `session_id`: the
@@ -81,6 +79,39 @@ rules, in order of strength:
      whose last message may hold that same prompt, must leave it there.
      Nor does a compaction ever open a heuristic turn.
 
+7. **Side question (`/btw`)** — the user asks something on the side
+   while the agent works. Claude Code answers it with ONE call: the main
+   history with a reminder appended to the last user message
+   (`<system-reminder>This is a side question from the user…` — "a
+   separate, lightweight agent", "You have NO tools available") and the
+   question. Its input is the whole main context, plus the thread of the
+   earlier side questions; its output stays in that thread and **never
+   re-enters the main context** — the opposite of a sub-agent. Where it
+   used to land depended on the CLI (measured, 6 round trips): cli
+   2.1.282 sends the main history unchanged, so the fingerprint found the
+   main session and the call read as an ordinary round trip; cli 2.1.219
+   rewrote the history (thinking dropped), so it opened a synthetic child
+   — **shared** with the suggestions and recaps forked from the same
+   rewrite, labelled `suggestions` or `service`. `correlate_round_trip`
+   asks the runtime (`AgentRuntime.is_side_question`, same stateless
+   last-user-message rule as the compaction, see
+   [service traffic](/design/service-traffic.md)) and, when the header
+   names a session known via hooks, attributes the call to it, in its
+   current turn, flagged `subkind='btw'`. Unlike the compaction:
+   - **the header wins over the fingerprint**, which may already point to
+     that shared synthetic child;
+   - **the fingerprint is not registered** for the main session: with the
+     rewrite it is the suggestions' one, and claiming it would pull the
+     next suggestion into the main line. `rehydrate` skips the `btw` rows'
+     fingerprints for the same reason, so a restart changes nothing.
+
+   Like the compaction it never consumes a pending prompt and never opens
+   a heuristic turn. Claude Code then fires a `SubagentStop` with an empty
+   `agent_type` (it runs the side question as an anonymous forked agent):
+   it stays a plain marker. The round trips recorded before this rule are
+   brought in line by a one-shot startup migration
+   ([schema](/interfaces/sqlite-schema.md), "Side-question migration").
+
 # Degradation without hooks
 
 Synthetic sessions `syn-<fingerprint[:12]>` and heuristic turns: a new
@@ -122,6 +153,9 @@ best-effort: on failure it logs and starts empty.
   the session header, like all sub-agent traffic: rule 6 attributes that
   call to the parent's main line. Not solved — telling the two apart
   would need the history compared with the parent's.
+- A side question without a hooked parent stays in a synthetic session
+  (flagged `subkind='btw'`, labelled `btw` when nested); a reworded
+  reminder makes it an ordinary round trip again.
 - Without a hooked parent, or if the CLI rewords the summary instruction,
   the compaction call falls back to the previous behaviour: a synthetic
   session — top-level and untitled without a hooked parent (still flagged

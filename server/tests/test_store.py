@@ -961,6 +961,150 @@ def test_compaction_migration_is_skipped_by_a_runtime_without_the_notion(tmp_pat
     store.close()
 
 
+# -- side questions (/btw) ---------------------------------------------------------
+
+_BTW_REMINDER = (
+    "<system-reminder>This is a side question from the user. You must answer this question"
+    " directly in a single response. … You have NO tools available …</system-reminder>"
+)
+
+
+def _btw_payload(question="what changed?", *, last=True, system="sys"):
+    """A side question as recorded (cli 2.1.282 shape); with ``last=False`` the
+    reminder is only in the HISTORY, the main line goes on (not a side question)."""
+    messages = [
+        {"role": "user", "content": "first prompt"},
+        {"role": "assistant", "content": "…"},
+        {"role": "user", "content": [
+            {"type": "text", "text": _BTW_REMINDER},
+            {"type": "text", "text": question},
+            {"type": "text", "text": "Never consult the advisor tool."},
+        ]},
+    ]
+    if not last:
+        messages += [{"role": "assistant", "content": "answer"}, {"role": "user", "content": "go on"}]
+    return {"request": {"body": {"system": system, "messages": messages}}, "response": {}}
+
+
+def test_side_question_reaches_the_lists_with_its_question(tmp_path):
+    """`btw_question` is derived at ingest, from the payload; the other round
+    trips' summaries do not gain the key."""
+    store = Store(tmp_path / "btw.db")
+    store.upsert_session("real-1", started_at=1.0)
+    main = store.insert_event(
+        session_id="real-1", kind="round_trip", turn_index=1, ts_start=1.0, ts_end=2.0,
+        payload=_btw_payload(last=False),
+    )
+    btw = store.insert_event(
+        session_id="real-1", kind="round_trip", subkind="btw", turn_index=1, ts_start=3.0,
+        ts_end=4.0, payload=_btw_payload("did the fix land?"),
+    )
+    events = {e["id"]: e for e in store.get_session_events("real-1")}
+    assert events[btw]["btw_question"] == "did the fix land?"
+    assert events[main]["btw_question"] is None
+    assert [s["subkind"] for s in store.get_session_stats("real-1")] == [None, "btw"]
+    assert "btw_question" not in json.loads(_summaries(store)[main][1])
+    store.close()
+
+
+def test_side_question_migration_puts_the_calls_on_the_main_session(tmp_path):
+    """The shapes measured on the live DB: cli 2.1.219 side questions in a
+    synthetic child of their own, or in one shared with suggestions (a failed
+    attempt and its retry among them); a cli 2.1.282 one already on the main
+    session, unflagged. Moved or flagged, with the question in the summary;
+    the emptied child is deleted, the shared one survives."""
+    from agentspy_server.store import _dedup_key
+
+    path = tmp_path / "btw-mig.db"
+    store = Store(path)
+    store.upsert_session("real-1", started_at=1.0, ended_at=50.0)
+    _hook(store, "real-1", "UserPromptSubmit", 14, 5.0)
+    main = store.insert_event(
+        session_id="real-1", kind="round_trip", turn_index=14, ts_start=6.0, ts_end=7.0,
+        payload=_btw_payload(last=False),
+    )
+    store.upsert_session("syn-alone", title="service", parent_session_id="real-1")
+    alone = store.insert_event(
+        session_id="syn-alone", kind="round_trip", turn_index=1, ts_start=8.0, ts_end=9.0,
+        payload=_btw_payload("first?", system="rewritten"),
+    )
+    _hook(store, "real-1", "UserPromptSubmit", 15, 10.0)
+    store.upsert_session("syn-shared", title="suggestions", parent_session_id="real-1")
+    suggestion = store.insert_event(
+        session_id="syn-shared", kind="round_trip", turn_index=1, ts_start=11.0, ts_end=12.0,
+        payload={"request": {"body": {"system": "rewritten", "messages": [
+            {"role": "user", "content": "[SUGGESTION MODE: …]"}]}}, "response": {}},
+    )
+    failed = store.insert_event(
+        session_id="syn-shared", kind="round_trip", turn_index=3, ts_start=13.0, ts_end=13.5,
+        status=400, payload=_btw_payload("second?", system="rewritten"),
+    )
+    retry = store.insert_event(
+        session_id="syn-shared", kind="round_trip", turn_index=3, ts_start=14.0, ts_end=20.0,
+        status=200, payload=_btw_payload("second?", system="rewritten"),
+    )
+    in_place = store.insert_event(
+        session_id="real-1", kind="round_trip", turn_index=15, ts_start=30.0, ts_end=31.0,
+        payload=_btw_payload("third?"),
+    )
+    store._conn.execute("PRAGMA user_version = 1")  # as left by the previous code
+    store._conn.commit()
+    store.close()
+
+    store = Store(path)  # the migration runs at startup
+    rows = {i: _event_row(store, i) for i in (main, alone, suggestion, failed, retry, in_place)}
+    assert [(rows[i]["session_id"], rows[i]["subkind"], rows[i]["turn_index"])
+            for i in (main, alone, suggestion, failed, retry, in_place)] == [
+        ("real-1", None, 14),
+        ("real-1", "btw", 14),
+        ("syn-shared", None, 1),
+        ("real-1", "btw", 15),
+        ("real-1", "btw", 15),
+        ("real-1", "btw", 15),
+    ]
+    row = rows[retry]
+    assert row["dedup_key"] == _dedup_key(
+        "real-1", "round_trip", "btw", row["ts_start"], row["ts_end"], row["payload"]
+    )
+    assert {s["id"] for s in store.get_sessions()} == {"real-1", "syn-shared"}
+    questions = {e["id"]: e["btw_question"] for e in store.get_session_events("real-1")
+                 if e["kind"] == "round_trip"}
+    assert questions == {main: None, alone: "first?", failed: "second?", retry: "second?",
+                         in_place: "third?"}
+    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 2
+
+    # later starts: the level is set, no payload is read again
+    statements: list[str] = []
+    store._conn.set_trace_callback(statements.append)
+    with store._lock:
+        counts = store._migrate_side_questions_locked()
+    store._conn.set_trace_callback(None)
+    assert not any(counts.values())
+    assert not any("payload" in sql.lower() for sql in statements)
+    store.close()
+
+
+def test_side_question_migration_is_skipped_by_a_runtime_without_the_notion(tmp_path):
+    from agentspy_server.runtimes.opencode import OpencodeRuntime
+
+    path = tmp_path / "btw-oc.db"
+    store = Store(path)
+    store.upsert_session("real-1", started_at=1.0)
+    store.upsert_session("syn-aaa", title="service", parent_session_id="real-1")
+    event_id = store.insert_event(
+        session_id="syn-aaa", kind="round_trip", ts_start=12.0, ts_end=20.0,
+        payload=_btw_payload(),
+    )
+    store._conn.execute("PRAGMA user_version = 1")
+    store._conn.commit()
+    store.close()
+
+    store = Store(path, runtime=OpencodeRuntime())
+    assert _event_row(store, event_id)["session_id"] == "syn-aaa"
+    assert _event_row(store, event_id)["subkind"] is None
+    store.close()
+
+
 # -- advisor record --------------------------------------------------------------
 
 
@@ -1056,7 +1200,8 @@ def test_advisor_migration_backfills_once(tmp_path):
     store = Store(path)  # the migration runs at startup
     assert [s["advisor"] for s in store.get_session_stats("s1")] == [_ADVISOR_RECORD, None]
     assert _summaries(store) == live  # identical to the rows summarized live
-    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    # level 2: the side-question scan, right after, raises it once more
+    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 2
     store.close()
 
     # later starts: the level is set, no payload is read again
@@ -1103,7 +1248,7 @@ def test_advisor_migration_rebuilds_the_records_of_an_older_shape(tmp_path):
                 (json.dumps(data, ensure_ascii=False), event_id),
             )
     conn.commit()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
     conn.close()
 
     store = Store(path)
