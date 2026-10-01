@@ -37,3 +37,6 @@ hooks.json
 
 # archify visual-check evidence (regenerable, not deliverables)
 docs/diagrams/*.visual-check.*
+
+# editor
+.vscode/
