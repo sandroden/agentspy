@@ -28,7 +28,11 @@ from typing import Any
 
 # Marker with which Claude Code injects the instruction files into the
 # system-reminder of the first user message: `Contents of <path> (<description>):`
-_CONTENTS_RE = re.compile(r"Contents of (\S+) \(([^)]+)\):")
+# on a line of its own. The path may contain spaces (the macOS managed policy is
+# `/Library/Application Support/ClaudeCode/CLAUDE.md`): hence a lazy match up to
+# the last ` (` of the line, and the anchors, so that a "Contents of" quoted
+# mid-sentence inside an instruction file is not taken for a marker.
+_CONTENTS_RE = re.compile(r"(?m)^Contents of ([^\n]+?) \(([^)\n]+)\):$")
 
 # Marker adjacent to a pasted image: `[Image: source: <path>]`
 _IMAGE_SOURCE_RE = re.compile(r"\[Image: source: ([^\]]+)\]")

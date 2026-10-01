@@ -303,3 +303,25 @@ def test_content_missing_or_degenerate():
     assert extract_artifact_content(SAMPLE_BODY, "bogus-kind|x") is None
     assert extract_artifact_content(SAMPLE_BODY, "no-separator") is None
     assert extract_artifact_content(None, "system|System prompt") is None
+
+
+def test_instruction_file_path_with_spaces():
+    # the organization-managed policy on macOS lives under "Application Support"
+    body = {"messages": [{"role": "user", "content": (
+        "<system-reminder>\n"
+        "Contents of /Library/Application Support/ClaudeCode/CLAUDE.md"
+        " (organization-managed policy instructions):\n"
+        "policy\n"
+        "Contents of /Users/u/proj/CLAUDE.md (project instructions):\n"
+        "see the Contents of x (y): quoted mid-line, not a marker\n"
+        "</system-reminder>"
+    )}]}
+    found = {a["path"]: a["label"] for a in extract_artifacts(body) if a["kind"] == "claude-md"}
+    assert found == {
+        "/Library/Application Support/ClaudeCode/CLAUDE.md": "CLAUDE.md (organization)",
+        "/Users/u/proj/CLAUDE.md": "CLAUDE.md (project)",
+    }
+    policy = extract_artifact_content(
+        body, "claude-md|/Library/Application Support/ClaudeCode/CLAUDE.md"
+    )
+    assert policy["content"] == "policy"
