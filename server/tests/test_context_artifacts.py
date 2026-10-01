@@ -325,3 +325,15 @@ def test_instruction_file_path_with_spaces():
         body, "claude-md|/Library/Application Support/ClaudeCode/CLAUDE.md"
     )
     assert policy["content"] == "policy"
+
+
+def test_agents_md_gets_the_scope():
+    # Claude Code loads AGENTS.md when the directory has no CLAUDE.md
+    body = {"messages": [{"role": "user", "content": (
+        "<system-reminder>\n"
+        "Contents of /home/u/proj/AGENTS.md (project instructions, checked into the codebase):\n"
+        "goal\n"
+        "</system-reminder>"
+    )}]}
+    found = {a["path"]: a["label"] for a in extract_artifacts(body) if a["kind"] == "claude-md"}
+    assert found == {"/home/u/proj/AGENTS.md": "AGENTS.md (project)"}

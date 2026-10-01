@@ -99,14 +99,17 @@ def _claude_md_label(path: str, description: str) -> tuple[str, str]:
     # instructions…", "project instructions…"): it wins over the path, which
     # only tells ~/.claude/ apart from the rest — /etc/claude-code/CLAUDE.md
     # (managed policy) is outside ~/.claude/ too and is not a project file.
-    if path.endswith("CLAUDE.md"):
+    # AGENTS.md takes the same marker: Claude Code reads it in a directory that
+    # has no CLAUDE.md.
+    name = path.rsplit("/", 1)[-1]
+    if name in ("CLAUDE.md", "AGENTS.md"):
         if "organization" in desc:
-            return "claude-md", "CLAUDE.md (organization)"
+            return "claude-md", f"{name} (organization)"
         if "global" in desc or "/.claude/CLAUDE.md" in path:
-            return "claude-md", "CLAUDE.md (global)"
-        return "claude-md", "CLAUDE.md (project)"
+            return "claude-md", f"{name} (global)"
+        return "claude-md", f"{name} (project)"
     # Other files injected with the same marker (e.g. MEMORY index).
-    return "claude-md", path.rsplit("/", 1)[-1]
+    return "claude-md", name
 
 
 def _extract_system(system: Any) -> list[dict[str, Any]]:
