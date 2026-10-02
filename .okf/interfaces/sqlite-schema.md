@@ -255,12 +255,18 @@ organization-managed `/etc/claude-code/CLAUDE.md` showed as
 "CLAUDE.md (project)". The label now comes from the description Claude
 Code writes in the marker (`organization-managed policy instructions`).
 `_migrate_policy_claude_md_locked` (store startup, after the advisor one)
-finds the stale rows **on the summaries** — a `"CLAUDE.md (project)"`
-artifact next to the word `organization`, the description being stored in
-the artifact — and re-summarizes only those from their payload with
-`build_summary`. No `SUMMARY_VERSION` bump and no `user_version` level: a
-fixed row stops matching, so it is idempotent. Measured on a copy of the
-live DB (1 GB, 2026-09-25): 1 row fixed; ~12 ms per start afterwards.
+finds the stale rows **on the summaries** — ONE artifact labelled
+`CLAUDE.md (project)` whose own `description` says `organization`
+(`json_each` over `$.artifacts`, behind a `LIKE` prefilter), i.e. what the
+current labelling can no longer produce — and re-summarizes only those from
+their payload with `build_summary`. No `SUMMARY_VERSION` bump and no
+`user_version` level: a fixed row stops matching, so it is idempotent. The
+test must stay per artifact: the first version matched the two words
+anywhere in the summary, so a round trip loading BOTH a real project
+CLAUDE.md and the policy one matched forever and was re-summarized at every
+start (34 round trips on a copy of the live DB, 2026-10-02; 0 with the
+per-artifact test, summaries identical). Measured on a copy of the live DB
+(1 GB, 2026-09-25): 1 row fixed; ~12 ms per start afterwards.
 
 # Compaction-call migration
 

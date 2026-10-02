@@ -704,17 +704,25 @@ class Store:
         "(project)", lock already taken: the label used to come from the path
         alone, now it comes from the marker's description.
 
-        The candidates are found on the summaries (light data): a
-        ``CLAUDE.md (project)`` artifact next to a description that says
-        "organization". Only those payloads are read, and ``build_summary``
-        rebuilds the row exactly as live ingest would. Idempotent without a
+        The candidates are found on the summaries (light data): ONE artifact
+        labelled ``CLAUDE.md (project)`` whose own description says
+        "organization" — exactly what ``_claude_md_label`` can no longer
+        produce. Only those payloads are read, and ``build_summary`` rebuilds
+        the row exactly as live ingest would. Idempotent without a
         ``user_version`` level: a fixed row no longer matches, so a later start
-        costs one LIKE over ``event_summaries``.
+        costs one LIKE over ``event_summaries`` (the ``json_each`` only runs on
+        the rows it lets through). The test must stay per artifact: a round
+        trip that loads both a real project CLAUDE.md and the policy one has
+        "CLAUDE.md (project)" and "organization" in the same summary, and the
+        whole-summary LIKE of the first version re-summarized those (34 on
+        the live DB) at every start.
         """
         candidates = self._conn.execute(
-            "SELECT s.event_id AS id FROM event_summaries s"
+            "SELECT DISTINCT s.event_id AS id"
+            " FROM event_summaries s, json_each(s.summary, '$.artifacts') a"
             " WHERE s.version = ? AND s.summary LIKE '%\"CLAUDE.md (project)\"%'"
-            "  AND s.summary LIKE '%organization%'",
+            "  AND json_extract(a.value, '$.label') = 'CLAUDE.md (project)'"
+            "  AND json_extract(a.value, '$.description') LIKE '%organization%'",
             (SUMMARY_VERSION,),
         ).fetchall()
         fixed = 0

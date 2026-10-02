@@ -1384,24 +1384,38 @@ def test_sessions_sum_the_advisor_apart_from_the_usage(tmp_path):
 # -- organization-managed CLAUDE.md --------------------------------------------
 
 
+_POLICY_MARKER = (
+    "Contents of /etc/claude-code/CLAUDE.md (organization-managed policy instructions):\n"
+    "policy\n"
+)
+_PROJECT_MARKER = (
+    "Contents of /repo/CLAUDE.md (project instructions, checked into the codebase):\n"
+    "project\n"
+)
+
+
+def _claude_md_round_trip(store, *markers):
+    text = "<system-reminder>\n" + "".join(markers) + "</system-reminder>"
+    return store.insert_event(
+        session_id="s1", kind="round_trip", turn_index=1, ts_start=1.0, ts_end=2.0,
+        payload={"request": {"body": {"messages": [{"role": "user", "content": text}]}}},
+    )
+
+
 def test_policy_claude_md_migration_relabels_old_summaries(tmp_path):
     path = tmp_path / "policy.db"
     store = Store(path)
     store.upsert_session("s1", started_at=1.0)
-    event_id = store.insert_event(
-        session_id="s1", kind="round_trip", turn_index=1, ts_start=1.0, ts_end=2.0,
-        payload={"request": {"body": {"messages": [{"role": "user", "content": (
-            "<system-reminder>\n"
-            "Contents of /etc/claude-code/CLAUDE.md (organization-managed policy instructions):\n"
-            "policy\n</system-reminder>"
-        )}]}}},
-    )
+    policy_only = _claude_md_round_trip(store, _POLICY_MARKER)
+    policy_and_project = _claude_md_round_trip(store, _POLICY_MARKER, _PROJECT_MARKER)
     live = _summaries(store)
     store.close()
     # what the path-only rule of older versions stored
     conn = sqlite3.connect(path)
-    old = live[event_id][1].replace("CLAUDE.md (organization)", "CLAUDE.md (project)")
-    conn.execute("UPDATE event_summaries SET summary = ? WHERE event_id = ?", (old, event_id))
+    for event_id in (policy_only, policy_and_project):
+        old = live[event_id][1].replace("CLAUDE.md (organization)", "CLAUDE.md (project)")
+        assert old != live[event_id][1]
+        conn.execute("UPDATE event_summaries SET summary = ? WHERE event_id = ?", (old, event_id))
     conn.commit()
     conn.close()
 
@@ -1409,4 +1423,24 @@ def test_policy_claude_md_migration_relabels_old_summaries(tmp_path):
     assert _summaries(store) == live
     with store._lock:
         assert store._migrate_policy_claude_md_locked() == 0  # idempotent
+    store.close()
+
+
+def test_policy_claude_md_migration_leaves_correct_rows_alone(tmp_path):
+    # A round trip with BOTH a project CLAUDE.md and the policy one has
+    # "CLAUDE.md (project)" and "organization" in its summary, correctly: the
+    # first version of the migration re-summarized it at every start.
+    path = tmp_path / "policy-ok.db"
+    store = Store(path)
+    store.upsert_session("s1", started_at=1.0)
+    both = _claude_md_round_trip(store, _PROJECT_MARKER, _POLICY_MARKER)
+    summary = _summaries(store)[both][1]
+    assert '"CLAUDE.md (project)"' in summary and '"CLAUDE.md (organization)"' in summary
+    with store._lock:
+        assert store._migrate_policy_claude_md_locked() == 0
+    store.close()
+    store = Store(path)  # a second start touches nothing either
+    with store._lock:
+        assert store._migrate_policy_claude_md_locked() == 0
+    assert _summaries(store)[both][1] == summary
     store.close()
