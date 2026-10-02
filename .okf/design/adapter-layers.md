@@ -62,7 +62,7 @@ and asks it in `build_summary`. See
 `AgentRuntime` (runtimes/base.py): a declarative vocabulary
 (`session_id_header`, `hook_user_prompt`, `hook_pre/post_tool_use`,
 `hook_subagent_start/stop`, `hook_stop`, `hook_session_start`,
-`hook_pre_compact`, `compaction_hint`, `side_question_hint`, `mcp_tool_use_id_key`,
+`hook_pre_compact`, `compaction_hint`, `side_call_hints`, `mcp_tool_use_id_key`,
 `system_reminder_prefix`) + derived helpers (`is_session_end`,
 `is_subagent_hook`, `is_tool_call_hook`, `tool_use_id_from_mcp_meta`,
 `is_system_reminder`) + abstract parsers (`last_user_message`,
@@ -73,8 +73,11 @@ available" — for a runtime that does not implement it). Two more
 concrete questions a runtime may ignore: `service_label(body)` (which CLI
 machinery a request belongs to, default `None`) and `is_compaction(body)`
 (is this the call that summarizes the conversation? default `False`),
-`is_side_question(body)` / `side_question_text(body)` (is this the answer
-to a `/btw` side question, and which question? default `False` / `None`) —
+`side_call_kind(body)` (is this a side call — `'btw'`, `'suggestion'`,
+`'recap'` — that reads the main context and answers outside it? default
+`None`), with `is_side_question(body)` derived from it and
+`side_question_text(body)` (which question the user typed in a `/btw`,
+default `None`) —
 see [service traffic](/design/service-traffic.md). The Claude Code
 artifact inventory (formerly `context_artifacts.py`) is now
 `runtimes/claude_code_artifacts.py`, an implementation detail of

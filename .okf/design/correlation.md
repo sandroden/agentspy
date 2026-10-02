@@ -79,8 +79,11 @@ rules, in order of strength:
      whose last message may hold that same prompt, must leave it there.
      Nor does a compaction ever open a heuristic turn.
 
-7. **Side question (`/btw`)** — the user asks something on the side
-   while the agent works. Claude Code answers it with ONE call: the main
+7. **Side calls** — three calls read the whole main context and answer
+   outside it (`AgentRuntime.side_call_kind`): the **side question**
+   (`/btw`, started by the user), the **prompt suggestion** and the
+   **recap** (both started by the CLI on its own, see below). The `/btw`
+   first: the user asks something on the side while the agent works. Claude Code answers it with ONE call: the main
    history with a reminder appended to the last user message
    (`<system-reminder>This is a side question from the user…` — "a
    separate, lightweight agent", "You have NO tools available") and the
@@ -92,25 +95,52 @@ rules, in order of strength:
    main session and the call read as an ordinary round trip; cli 2.1.219
    rewrote the history (thinking dropped), so it opened a synthetic child
    — **shared** with the suggestions and recaps forked from the same
-   rewrite, labelled `suggestions` or `service`. `correlate_round_trip`
-   asks the runtime (`AgentRuntime.is_side_question`, same stateless
-   last-user-message rule as the compaction, see
+   rewrite, labelled `suggestions` or `service`.
+
+   The **suggestion** (`[SUGGESTION MODE: Suggest what the user might
+   naturally type next…]`) and the **recap** (`The user stepped away and
+   is coming back. Recap in under 40 words…`) are the same shape: the
+   main history plus the CLI's instruction as the last user message.
+   Measured on the live DB (2026-10-02: 19 suggestions, 35 recaps, cli
+   2.1.199 → 2.1.282), in contrast with the `/btw`:
+   - **no thread**: no suggestion or recap ever carries an earlier side
+     call in its history — each one is the main history at that moment
+     (the main line's last request + its final answer: N+2 messages)
+     plus the instruction;
+   - **who and when**: nobody types them. The suggestion fires as the turn
+     ends (the `Stop` hook arrives while it runs); the recap ~3 minutes
+     after the `Stop` (25 of 28 within 180-220 s), to be shown when the
+     user comes back;
+   - **the whole request is the main line's**: same `system`, same tools
+     (all of them — a `/btw` has none), same `max_tokens` (64000 or
+     128000), cache written in the **1-hour** tier like the main line
+     (the `/btw` writes 5 minutes), so they read it almost all from cache
+     (e.g. rt 4229: 70,482 cache-read tokens, 108 uncached, 103 out);
+   - **the answer stays out**: a recap's text never shows up in a later
+     main request; a suggestion's text only when the user accepts it, and
+     then as the user's own prompt (measured once: rt 2724 → the next
+     prompt opens with its text);
+   - same anonymous `SubagentStop` right after.
+
+   `correlate_round_trip` asks the runtime (`side_call_kind`, same
+   stateless last-user-message rule as the compaction, see
    [service traffic](/design/service-traffic.md)) and, when the header
    names a session known via hooks, attributes the call to it, in its
-   current turn, flagged `subkind='btw'`. Unlike the compaction:
+   current turn, flagged `subkind` = `'btw'` / `'suggestion'` /
+   `'recap'`. Unlike the compaction:
    - **the header wins over the fingerprint**, which may already point to
      that shared synthetic child;
    - **the fingerprint is not registered** for the main session: with the
-     rewrite it is the suggestions' one, and claiming it would pull the
-     next suggestion into the main line. `rehydrate` skips the `btw` rows'
-     fingerprints for the same reason, so a restart changes nothing.
+     rewrite it is the side calls' own, and claiming it would make it the
+     main line's. `rehydrate` skips the side calls' fingerprints (and
+     tool_use ids) for the same reason, so a restart changes nothing.
 
    Like the compaction it never consumes a pending prompt and never opens
    a heuristic turn. Claude Code then fires a `SubagentStop` with an empty
-   `agent_type` (it runs the side question as an anonymous forked agent):
+   `agent_type` (it runs each side call as an anonymous forked agent):
    it stays a plain marker. The round trips recorded before this rule are
    brought in line by a one-shot startup migration
-   ([schema](/interfaces/sqlite-schema.md), "Side-question migration").
+   ([schema](/interfaces/sqlite-schema.md), "Side-call migration").
 
 # Degradation without hooks
 
@@ -153,9 +183,9 @@ best-effort: on failure it logs and starts empty.
   the session header, like all sub-agent traffic: rule 6 attributes that
   call to the parent's main line. Not solved — telling the two apart
   would need the history compared with the parent's.
-- A side question without a hooked parent stays in a synthetic session
-  (flagged `subkind='btw'`, labelled `btw` when nested); a reworded
-  reminder makes it an ordinary round trip again.
+- A side call without a hooked parent stays in a synthetic session
+  (flagged with its `subkind`, labelled `btw` / `suggestion` / `recap`
+  when nested); a reworded marker makes it an ordinary round trip again.
 - Without a hooked parent, or if the CLI rewords the summary instruction,
   the compaction call falls back to the previous behaviour: a synthetic
   session — top-level and untitled without a hooked parent (still flagged

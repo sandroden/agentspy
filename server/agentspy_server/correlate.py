@@ -23,8 +23,9 @@ the rules described in `.okf/design/correlation.md`, in order of strength:
 6. **Compaction call** (``AgentRuntime.is_compaction``): the request that
    summarizes the conversation goes to the session named by the session header,
    when that session is known via hooks, and is flagged ``subkind='compaction'``.
-7. **Side question** (``AgentRuntime.is_side_question``, Claude Code's ``/btw``):
-   same destination, flagged ``subkind='btw'``, but its fingerprint is never
+7. **Side call** (``AgentRuntime.side_call_kind``: Claude Code's ``/btw``, the
+   prompt suggestion, the recap): same destination, flagged ``subkind`` =
+   ``'btw'``/``'suggestion'``/``'recap'``, but its fingerprint is never
    registered — it reads the main line without becoming part of it.
 
 Known limits (MVP, they degrade without breaking):
@@ -59,9 +60,11 @@ from .runtimes import AgentRuntime, get_runtime
 # `subkind` of the round trip with which the runtime compacts the conversation
 # (hooks use the column for the hook name, mcp for "<server>:<method>").
 COMPACTION_SUBKIND = "compaction"
-# `subkind` of the side question (`/btw`): reads the main context, answers
-# outside it.
+# `subkind` of the side calls: they read the main context and answer outside it.
+# The side question (`/btw`) is started by the user; the prompt suggestion and
+# the recap by the CLI on its own.
 SIDE_QUESTION_SUBKIND = "btw"
+SIDE_CALL_SUBKINDS = frozenset({SIDE_QUESTION_SUBKIND, "suggestion", "recap"})
 
 
 def _strip_volatile(obj):
@@ -270,10 +273,10 @@ class Correlator:
                         self._remember_prompt(prompt, sid)
             elif e.get("kind") == "round_trip":
                 fp = summary.get("fingerprint")
-                # a side question never claims its fingerprint (see
+                # a side call never claims its fingerprint (see
                 # correlate_round_trip): restoring it here would make the
                 # correlation differ across a restart
-                if not fp or e.get("subkind") == SIDE_QUESTION_SUBKIND:
+                if not fp or e.get("subkind") in SIDE_CALL_SUBKINDS:
                     continue
                 self.fingerprint_to_session[fp] = sid
                 st.fingerprints.add(fp)
@@ -359,23 +362,24 @@ class Correlator:
                 if fp:
                     self.fingerprint_to_session[fp] = session_id
 
-        # Side question (`/btw`): reads the WHOLE main context (and the thread
-        # of the earlier side questions), but its answer never re-enters it —
-        # the call sits ON the main line without being a step OF it. Where it
-        # used to land depended on the CLI: cli 2.1.282 sends the main history
+        # Side call — the side question (`/btw`), the prompt suggestion, the
+        # recap: reads the WHOLE main context (a `/btw` also the thread of the
+        # earlier side questions), but its answer never re-enters it — the
+        # call sits ON the main line without being a step OF it. Where it used
+        # to land depended on the CLI: from cli 2.1.276 the main history goes
         # as is, so the fingerprint already found the main session and it read
         # as an ordinary round trip; cli 2.1.219 rewrote the history (no
-        # thinking), so it opened a synthetic child — SHARED with the
-        # suggestions and recaps forked from the same rewrite (measured: one
-        # `syn-` held suggestions, recaps and two side questions). Hence:
+        # thinking), so it opened a synthetic child — SHARED by all the side
+        # calls forked from the same rewrite (measured: one `syn-` held
+        # suggestions, recaps and two side questions). Hence:
         # - the header wins over the fingerprint, which may point to that
         #   synthetic child (same hooked-parent guard as the compaction);
         # - the fingerprint is NOT registered for the main session: with the
-        #   rewrite it is the suggestions' one, and claiming it would pull the
-        #   next suggestion into the main line (and `rehydrate` skips it too).
-        # Nor does it consume a pending prompt or open a turn: the user asked
-        # it on the side, the turn it falls in is the one the agent is in.
-        side = not compaction and self.runtime.is_side_question(body)
+        #   rewrite it is the side calls' own, and claiming it would make it the
+        #   main line's (and `rehydrate` skips it too).
+        # Nor does it consume a pending prompt or open a turn: nobody typed it
+        # as a prompt, the turn it falls in is the one the main line is in.
+        side = None if compaction else self.runtime.side_call_kind(body)
         if side and session_key:
             mother = self.session_state.get(session_key)
             if mother is not None and mother.has_hooks:
@@ -457,9 +461,12 @@ class Correlator:
                     is_new_turn = True
 
         # register the tool_use blocks produced in this response for the future
-        # join with PreToolUse / SubagentStart via tool_use_id.
+        # join with PreToolUse / SubagentStart via tool_use_id (a side call
+        # runs no tool: nothing of it may claim the main line's ones).
         message = (record.get("response") or {}).get("message") or {}
         for block in message.get("content", []) or []:
+            if side:
+                break
             if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id") and fp:
                 self.tool_use_to_fingerprint[block["id"]] = fp
 
@@ -474,7 +481,7 @@ class Correlator:
             "merged_from": merged_from,
             # what the caller stores in the event's `subkind`, wherever the
             # round trip landed (real session, or synthetic as a fallback)
-            "subkind": COMPACTION_SUBKIND if compaction else SIDE_QUESTION_SUBKIND if side else None,
+            "subkind": COMPACTION_SUBKIND if compaction else side,
         }
 
     # -- hook events ------------------------------------------------------

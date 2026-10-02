@@ -23,12 +23,13 @@ Measured on the live DB (624 round trips), never guessed. Encoded in
 | `security 1` | system opens with `You are a security monitor…` + `stop_sequences: ["</severity>"]` | 94 rt / 5 sessions |
 | `security 2` | same prompt + `stop_sequences: ["</block>"]` | 85 rt / 3 sessions |
 | `security monitor` | same prompt, no stop sequence (variant not forced into either stage) | 1 rt |
-| `suggestions` | `[SUGGESTION MODE` opening a message block | 34 rt / 18 sessions |
 | `title` | the conversation wrapped in `<session>…</session>` | 8 sessions |
 | `agent sdk` | system opens with `You are a Claude agent, built on…Agent SDK` | 16 rt / 8 sessions |
 | `quota` | `max_tokens: 1` (the body is literally `"quota"`) | 16 rt / 5 sessions |
 | `compaction` | the LAST user message has a text block opening with `CRITICAL: Respond with TEXT ONLY…` and containing `Your task is to create a detailed summary of the conversation so far` | 4 rt / 3 sessions (2026-09-21, 1303 round trips scanned, no other hit) |
 | `btw` | the LAST user message has a text block opening with `<system-reminder>This is a side question from the user` | 6 rt / 3 sessions (2026-10-02, 1513 round trips scanned; 2 of them HTTP 400 attempts) |
+| `suggestion` | the LAST user message has a text block (or is a string) opening with `[SUGGESTION MODE`; not under the security monitor's system prompt | 19 rt (2026-10-02, 1524 round trips scanned; 4 of them HTTP 400 attempts) |
+| `recap` | same, opening with `The user stepped away and is coming back` | 35 rt (same scan; 7 of them HTTP 400 attempts) |
 
 The two safety stages are the prompt's own vocabulary, not our naming: *"Stage
 1 does NOT apply user intent or ALLOW exceptions — stage 2 will handle
@@ -64,18 +65,30 @@ same reason it comes **before** `suggestions` and `title` in
 `service_label`: their markers are searched in the whole history, which a
 compaction call carries in full.
 
-# The side question is not service traffic either
+# Side calls are not service traffic either
 
-`/btw` is a question the user asks while the agent keeps working. Like the
-compaction it has a recognizer of its own (`AgentRuntime.is_side_question`,
-with `side_question_text` for the question and `side_question_hint` as the
-store's byte prefilter) and the [Correlator](/design/correlation.md)
-attributes the call to the session it reads, `subkind='btw'`. The `btw`
-label is the same kind of safety net as `compaction`, and comes right
-after it, before `suggestions`: measured, two of the three cli 2.1.219
-side questions sat in a synthetic child the labels called `suggestions`,
-because the suggestions and recaps forked from the same rewritten history
-share its fingerprint.
+Three calls read the whole main context and answer outside it: the
+**side question** (`/btw`), a question the user asks while the agent
+keeps working; the **prompt suggestion**, the CLI predicting what the
+user will type next; the **recap**, the CLI summarizing where things
+stand for a user coming back. Like the compaction they have a recognizer
+of their own (`AgentRuntime.side_call_kind` → `'btw'` / `'suggestion'` /
+`'recap'`, with `side_question_text` for the `/btw` question and
+`side_call_hints` as the store's byte prefilter) and the
+[Correlator](/design/correlation.md) attributes the call to the session
+it reads, with that `subkind`. The three labels are the same kind of
+safety net as `compaction`, and come right after it, before `title`.
+They replace the old `suggestions`, which searched the WHOLE history for
+the marker: measured, the cli 2.1.219 synthetic children it named held
+suggestions, recaps and side questions alike, because all the side calls
+forked from the same rewritten history share its fingerprint.
+
+The suggestion and the recap read only the LAST user message too, and
+only a block that OPENS with the marker. That rule is what keeps the
+**security monitor** out: the transcript it grades is its last user
+message, and measured on 136 of its round trips it quotes
+`[SUGGESTION MODE` — always mid-block (a tool call editing this very
+runtime), never opening one; its system prompt excludes it anyway.
 
 The shape, measured on 6 round trips: the reminder opens its own text block
 in the LAST user message (only there counts: from the second side question
@@ -102,6 +115,8 @@ call but where its data comes from and goes to:
 | **compaction call** | the WHOLE main context | **replaces** the main context | the session's line, `subkind='compaction'` |
 | **advisor call** | the WHOLE main context | **re-enters** the main context as a block | **inside** a round trip of the line |
 | **side question (`/btw`)** | the WHOLE main context + the thread of the earlier side questions | **no** — stays in the side thread, never in the main context | the session's line, `subkind='btw'`, but **outside** the main context |
+| **prompt suggestion** (started by the CLI) | the WHOLE main context, no thread | **no** — offered in the input box; it enters only if the user sends it, as the user's prompt | the session's line, `subkind='suggestion'`, **outside** the main context |
+| **recap** (started by the CLI) | the WHOLE main context, no thread | **no** — shown to the user, never sent back | the session's line, `subkind='recap'`, **outside** the main context |
 
 The advisor is of the compaction's family — whole context in, result back
 into the context — but it is not even a request of its own: it is a
@@ -166,10 +181,10 @@ the one request that drops the advisor tool and its `system` section
 
 # Why the generic label survives
 
-Two kinds are indistinguishable from a real conversation by their system
-prompt (`You are Claude Code…`) — suggestions and title generation — and are
-recognized only by a marker in the messages. That marker **is not on every
-round trip**: measured 11 out of 13 on a suggestions session. Two consequences:
+Title generation is indistinguishable from a real conversation by its
+system prompt (`You are Claude Code…`) and is recognized only by a marker
+in the messages (the side calls too, but by the last message only). That marker **is not on every
+round trip**: measured 11 out of 13 on a session then labelled `suggestions`. Two consequences:
 
 - `upsert_session(title_weak=True)` — the generic label fills the field but
   never overwrites a sharper one already found. Without it the first
@@ -206,8 +221,9 @@ their own (`_migrate_compaction_calls_locked`, see
 the session they compact, deleting the synthetic session it empties. The
 `compaction` label is therefore left to the calls that cannot be moved
 (the parent is not a row of `sessions`) and to the live edge case above.
-The side questions are moved the same way, also before the labels
-(`_migrate_side_questions_locked`).
+The side calls are moved the same way, also before the labels
+(`_migrate_side_calls_locked`); the sessions still titled `suggestions`
+afterwards are re-examined like the generic ones.
 
 Measured on a copy of a real DB (155 MB, 2026-07-28): 0.6 s, 12 of 15 service
 sessions relabelled (8 `title`, 3 `security 2`, 1 `quota`), the other 3
@@ -216,13 +232,6 @@ real title (`Explore`, tags) are not touched. The cost of later starts is
 proportional to what is left unrecognized, not to the DB.
 
 # Limits
-
-- Other calls of the CLI read the main context and answer outside it too,
-  and are not recognized as such: the **suggestion** (`[SUGGESTION MODE`)
-  and the **recap** (`The user stepped away and is coming back…`). With
-  cli 2.1.282 they share the main fingerprint and show up on the main line
-  as ordinary round trips (measured: 8 round trips in 6 sessions). Not
-  handled yet.
 
 - Recognition is by prefix on the prompts and by marker: a rewording of the
   opening words of a service prompt makes the traffic fall back to `service`

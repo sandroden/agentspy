@@ -60,9 +60,10 @@ class AgentRuntime(ABC):
     # lets the store prefilter stored payloads without parsing them.
     # Empty = the runtime has no compaction call.
     compaction_hint: str = ""
-    # Same, for the side question asked while the agent works (see
-    # ``is_side_question``). Empty = the runtime has no side questions.
-    side_question_hint: str = ""
+    # Same, for the side calls (see ``side_call_kind``): one plain substring per
+    # kind, any of which lets a stored payload through to the real test.
+    # Empty = the runtime has no side calls.
+    side_call_hints: tuple[str, ...] = ()
     # Key with which the runtime passes the tool_use id inside the JSON-RPC tools/call.
     mcp_tool_use_id_key: str = ""
     # Prefix of the reminder blocks the runtime puts alongside the user prompt.
@@ -155,16 +156,23 @@ class AgentRuntime(ABC):
         """
         return False
 
+    def side_call_kind(self, body: Any) -> str | None:
+        """Which SIDE CALL the request is, or None for any other request.
+
+        A side call reads the WHOLE main context but its answer never re-enters
+        it: a call ON the main line, not a step OF it. Claude Code has three,
+        told apart by who starts them — ``'btw'``, a question the user asks on
+        the side while the agent works; ``'suggestion'``, the CLI predicting the
+        user's next prompt; ``'recap'``, the CLI summarizing where things stand
+        for a user coming back. Concrete (returns None) so a runtime without
+        the notion is correlated as before.
+        """
+        return None
+
     def is_side_question(self, body: Any) -> bool:
         """True if the request answers a question the user asked ON THE SIDE
-        (Claude Code's ``/btw``) while the main agent keeps working.
-
-        Its input is the whole main context (plus the earlier side questions of
-        the session), but its answer never re-enters the main context: it is a
-        call ON the main line, not a step OF it. Concrete (returns False) so a
-        runtime without the notion is correlated as before.
-        """
-        return False
+        (Claude Code's ``/btw``): the side call the user starts."""
+        return self.side_call_kind(body) == "btw"
 
     def side_question_text(self, body: Any) -> str | None:
         """The question the user typed, for a side-question request; None

@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .correlate import COMPACTION_SUBKIND, SIDE_QUESTION_SUBKIND, fingerprint, fingerprint_inputs
+from .correlate import COMPACTION_SUBKIND, SIDE_CALL_SUBKINDS, fingerprint, fingerprint_inputs
 from .providers import ProviderAdapter, get_provider
 from .request_view import request_view
 from .runtimes import AgentRuntime, get_runtime
@@ -290,7 +290,7 @@ def build_summary(
         # The question of a side question (`/btw`): `input_snippet` is the
         # FIRST user message, here the opening of the whole main conversation.
         # Same rule as the advisor: the key exists only on those round trips,
-        # every other summary is unchanged — see ``_migrate_side_questions_locked``.
+        # every other summary is unchanged — see ``_migrate_side_calls_locked``.
         body = request_view(payload or {})
         if runtime.is_side_question(body):
             summary["btw_question"] = (runtime.side_question_text(body) or "")[:500]
@@ -375,7 +375,7 @@ class Store:
             self._migrate_advisor_summaries_locked()
             # before the labels, like the compaction: no relabelling of the
             # sessions it empties
-            self._migrate_side_questions_locked()
+            self._migrate_side_calls_locked()
             self._migrate_service_labels_locked()
             self._migrate_policy_claude_md_locked()
             self._conn.commit()
@@ -657,7 +657,9 @@ class Store:
         still carrying a generic title. Generic means `service` OR `servizio`:
         the label was written in Italian before the UI was translated, and a
         live DB holds both — measured on the 2026-07-28 copy, where all 15
-        service sessions are `servizio`. A session whose round
+        service sessions are `servizio`. And `suggestions`, the label the
+        side calls replaced: it named a session by ANY suggestion marker in
+        its history, and such a session held recaps and side questions too. A session whose round
         trips say nothing keeps that title and is re-examined at the next start:
         the cost is proportional to what is left unrecognized, not to the DB.
 
@@ -673,7 +675,7 @@ class Store:
         # cursor would otherwise hold all the service traffic in memory at once.
         cur = self._conn.execute(
             "SELECT e.session_id, e.payload FROM events e JOIN sessions s ON s.id = e.session_id"
-            " WHERE s.title IN ('service', 'servizio') AND e.kind = 'round_trip'"
+            " WHERE s.title IN ('service', 'servizio', 'suggestions') AND e.kind = 'round_trip'"
             "  AND e.payload IS NOT NULL AND json_valid(e.payload)"
             " ORDER BY e.session_id, e.ts_start"
         )
@@ -741,9 +743,11 @@ class Store:
 
     # ``PRAGMA user_version`` = level of the one-shot re-summarizations already
     # applied to this DB (monotonic; 0 on a DB that never saw one). Level 1:
-    # the advisor record. Level 2: the side questions (`/btw`).
+    # the advisor record. Level 2: the side questions (`/btw`) alone — the
+    # earlier code of this scan. Level 3: all the side calls (`/btw`,
+    # suggestion, recap); a DB at level 2 is scanned again for the other two.
     _RESUMMARIZED_ADVISOR = 1
-    _RESUMMARIZED_SIDE_QUESTIONS = 2
+    _RESUMMARIZED_SIDE_CALLS = 3
 
     def _migrate_advisor_summaries_locked(self) -> dict[str, int]:
         """Gives the round trips already recorded their ``advisor`` record, lock
@@ -827,38 +831,40 @@ class Store:
             )
         return counts
 
-    def _migrate_side_questions_locked(self) -> dict[str, int]:
-        """Flags the side questions (`/btw`) already recorded and puts them on
-        the session they read, lock already taken. What
-        ``Correlator.correlate_round_trip`` now does live.
+    def _migrate_side_calls_locked(self) -> dict[str, int]:
+        """Flags the side calls already recorded — side question (`/btw`),
+        prompt suggestion, recap — and puts them on the session they read, lock
+        already taken. What ``Correlator.correlate_round_trip`` now does live.
 
-        Before, where a side question landed depended on the CLI: with cli
-        2.1.282 it sat on the main session as an ordinary round trip (same
-        fingerprint), with cli 2.1.219 in a synthetic child it shared with the
-        suggestions and recaps (rewritten history, hence a fingerprint of its
-        own). Neither case is told apart by a light column: the first is any
-        round trip of a real session, the second hides in a session the
-        labels call `suggestions`. So, like the advisor record, the payloads
-        are looked at ONCE (level 2 of ``PRAGMA user_version``), one at a time,
-        read as BLOB, with a byte-substring test
-        (``AgentRuntime.side_question_hint``) before any JSON parsing;
-        ``is_side_question`` has the last word. A hit is moved (or flagged in
-        place) with ``_attribute_to_main_line_locked`` — the compaction rules,
-        turn and ``dedup_key`` included — and re-summarized, so its summary gets
-        the ``btw_question`` it would get at ingest. Synthetic sessions left
-        empty are deleted. Must run AFTER the advisor migration: on a DB at
-        level 0 reaching level 2 first would skip the advisor's scan.
+        Before, where a side call landed depended on the CLI: from cli 2.1.276
+        it sat on the main session as an ordinary round trip (same
+        fingerprint), with cli 2.1.219 and earlier in a synthetic child shared
+        by all the side calls forked from the same rewritten history (hence a
+        fingerprint of its own), labelled `suggestions`, `service` or
+        `servizio`. Neither case is told apart by a light column: the first is
+        any round trip of a real session, the second hides in a session of the
+        CLI's own. So, like the advisor record, the payloads are looked at ONCE
+        (level 3 of ``PRAGMA user_version``), one at a time, read as BLOB, with
+        a byte-substring test (``AgentRuntime.side_call_hints``) before any
+        JSON parsing; ``side_call_kind`` has the last word. A hit is moved (or
+        flagged in place) with ``_attribute_to_main_line_locked`` — the
+        compaction rules, turn and ``dedup_key`` included — and re-summarized,
+        so a `/btw` gets the ``btw_question`` it would get at ingest (for the
+        other two the summary is unchanged). Synthetic sessions left empty are
+        deleted. Must run AFTER the advisor migration: on a DB at level 0
+        reaching level 3 first would skip the advisor's scan.
 
-        Not covered, as for the advisor: a side question recorded by an older
+        Not covered, as for the advisor: a side call recorded by an older
         collector after the level was set stays as it was.
         """
         counts = {"scanned": 0, "moved": 0, "flagged": 0, "duplicates": 0, "sessions_removed": 0}
+        counts.update({kind: 0 for kind in SIDE_CALL_SUBKINDS})
         runtime = self.runtime
-        hint = runtime.side_question_hint.encode("utf-8")
-        if not hint:
-            return counts  # a runtime without side questions
+        hints = [h.encode("utf-8") for h in runtime.side_call_hints if h]
+        if not hints:
+            return counts  # a runtime without side calls
         level = self._conn.execute("PRAGMA user_version").fetchone()[0]
-        if level >= self._RESUMMARIZED_SIDE_QUESTIONS:
+        if level >= self._RESUMMARIZED_SIDE_CALLS:
             return counts
         candidates = self._conn.execute(
             "SELECT id FROM events WHERE kind = 'round_trip' AND subkind IS NULL"
@@ -871,7 +877,7 @@ class Store:
                 "SELECT CAST(payload AS BLOB) FROM events WHERE id = ?", (event_id,)
             ).fetchone()[0]
             counts["scanned"] += 1
-            if not blob or hint not in blob:
+            if not blob or not any(h in blob for h in hints):
                 continue
             payload_text = blob.decode("utf-8")
             del blob
@@ -880,8 +886,10 @@ class Store:
                 body = request_view(payload)
             except (ValueError, AttributeError):
                 continue
-            if not runtime.is_side_question(body):
-                continue  # the hint alone: e.g. a conversation about /btw
+            kind = runtime.side_call_kind(body)
+            if kind is None:
+                continue  # the hint alone: e.g. the security monitor quoting it
+            counts[kind] += 1
             row = self._conn.execute(
                 "SELECT e.session_id, e.ts_start, e.ts_end, p.id AS parent_id"
                 " FROM events e LEFT JOIN sessions s ON s.id = e.session_id"
@@ -891,32 +899,33 @@ class Store:
             ).fetchone()
             self._attribute_to_main_line_locked(
                 event_id, row["session_id"], row["parent_id"], row["ts_start"], row["ts_end"],
-                payload_text, SIDE_QUESTION_SUBKIND, counts, emptied,
+                payload_text, kind, counts, emptied,
             )
-            # the summary carries the question; a missing or outdated one is
-            # left to the lazy backfill, which builds it anyway
+            # a `/btw`'s summary carries the question; a missing or outdated
+            # one is left to the lazy backfill, which builds it anyway
             self._conn.execute(
                 "UPDATE event_summaries SET summary = ? WHERE event_id = ? AND version = ?",
                 (
                     json.dumps(
-                        build_summary("round_trip", SIDE_QUESTION_SUBKIND, payload, runtime, self.provider),
+                        build_summary("round_trip", kind, payload, runtime, self.provider),
                         ensure_ascii=False,
                     ),
                     event_id, SUMMARY_VERSION,
                 ),
             )
         counts["sessions_removed"] = self._drop_emptied_synthetic_locked(emptied)
-        self._conn.execute(f"PRAGMA user_version = {self._RESUMMARIZED_SIDE_QUESTIONS}")
+        self._conn.execute(f"PRAGMA user_version = {self._RESUMMARIZED_SIDE_CALLS}")
         if counts["duplicates"]:
             logger.warning(
-                "agentspy: side-question migration: removed %d side questions already present,"
+                "agentspy: side-call migration: removed %d side calls already present,"
                 " byte-identical, on the session they read", counts["duplicates"],
             )
         if counts["scanned"]:
             logger.info(
-                "agentspy: side-question migration: %(scanned)d round trips looked at,"
-                " %(moved)d side questions moved to the main session, %(flagged)d flagged in"
-                " place, %(sessions_removed)d empty synthetic sessions removed", counts,
+                "agentspy: side-call migration: %(scanned)d round trips looked at,"
+                " %(btw)d side questions, %(suggestion)d suggestions, %(recap)d recaps;"
+                " %(moved)d moved to the main session, %(flagged)d flagged in place,"
+                " %(sessions_removed)d empty synthetic sessions removed", counts,
             )
         return counts
 
@@ -1489,8 +1498,9 @@ class Store:
                     "event_id": row["id"],
                     # None, 'compaction' for the call that summarizes the
                     # conversation (a point of the series, but not an ordinary
-                    # one), 'btw' for a side question (NOT a point of the series:
-                    # it reads the main context, its answer stays out of it)
+                    # one), 'btw' / 'suggestion' / 'recap' for a side call (NOT a
+                    # point of the series: it reads the main context, its answer
+                    # stays out of it)
                     "subkind": row["subkind"],
                     "turn_index": row["turn_index"],
                     "ts_start": row["ts_start"],

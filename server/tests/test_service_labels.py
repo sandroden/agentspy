@@ -63,6 +63,21 @@ def compaction_messages(last_block, *, trailing_system=True):
 
 TOOL_RESULT = {"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}
 
+HISTORY = [
+    {"role": "user", "content": [{"type": "text", "text": "first prompt"}]},
+    {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
+]
+# The two instructions as measured (2026-10-02), verbatim but abridged.
+SUGGESTION_PROMPT = (
+    "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]\n\n"
+    "FIRST: Look at the user's recent messages and original request.\n\nYour job …"
+)
+RECAP_PROMPT = (
+    "The user stepped away and is coming back. Recap in under 40 words, 1-2 plain"
+    " sentences, no markdown. Lead with the overall goal and current task, then the one"
+    " next action. …"
+)
+
 
 @pytest.mark.parametrize(
     "case, request_body, expected",
@@ -85,9 +100,14 @@ TOOL_RESULT = {"type": "tool_result", "tool_use_id": "toolu_1", "content": "done
         ("Agent SDK traffic", body(AGENT_SDK), "agent sdk"),
         ("probe: one output token", body(None, max_tokens=1, messages=user("quota")), "quota"),
         (
-            "suggestions: same prompt as a conversation, told apart by the marker",
+            "suggestion: same prompt as a conversation, told apart by the marker",
             body(CLAUDE_CODE, messages=user("[SUGGESTION MODE: Suggest what the user might…]")),
-            "suggestions",
+            "suggestion",
+        ),
+        (
+            "recap: same prompt as a conversation, told apart by the marker",
+            body(CLAUDE_CODE, messages=HISTORY + user(RECAP_PROMPT)),
+            "recap",
         ),
         (
             "title generation: the conversation wrapped in <session>",
@@ -193,10 +213,6 @@ BTW_REMINDER = (
     " agent spawned to answer this one question\n…\n- You have NO tools available…"
     "</system-reminder>"
 )
-HISTORY = [
-    {"role": "user", "content": [{"type": "text", "text": "first prompt"}]},
-    {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
-]
 
 
 def btw_new(question="what did the fix change?"):
@@ -274,11 +290,83 @@ def test_side_question_is_labelled_before_the_markers_of_its_history():
     assert ClaudeCodeRuntime().service_label(body(CLAUDE_CODE, messages=messages)) == "btw"
 
 
+# -- side calls: suggestion and recap -----------------------------------------
+
+
+def automatic(prompt, *, plain=False):
+    """The instruction as the LAST user message: a plain string up to cli
+    2.1.219, a block followed by the advisor trailer from 2.1.276."""
+    if plain:
+        return HISTORY + [{"role": "user", "content": prompt}]
+    return HISTORY + [{"role": "user", "content": [
+        {"type": "text", "text": prompt},
+        {"type": "text", "text": "Never consult the advisor tool."},
+    ]}]
+
+
+def monitor_transcript(at):
+    """The security monitor grades a transcript sent as ITS last user message;
+    measured on 136 round trips, the transcript quotes the suggestion marker
+    (here: a tool call that edits the runtime). ``at`` = where it sits."""
+    quoted = '{"Edit":{"file_path":"claude_code.py","adds":"_SUGGESTION_MARKER = \\"[SUGGESTION MODE\\""}}'
+    blocks = [{"type": "text", "text": "<transcript>"}, {"type": "text", "text": quoted}]
+    if at == "opening":  # never measured, the system prompt excludes it anyway
+        blocks.append({"type": "text", "text": SUGGESTION_PROMPT})
+    return [{"role": "user", "content": blocks}]
+
+
+@pytest.mark.parametrize(
+    "case, request_body, expected",
+    [
+        ("suggestion, cli 2.1.282: block + trailer", body(CLAUDE_CODE, messages=automatic(SUGGESTION_PROMPT)), "suggestion"),
+        ("suggestion, cli 2.1.219: plain string", body(CLAUDE_CODE, messages=automatic(SUGGESTION_PROMPT, plain=True)), "suggestion"),
+        ("recap, cli 2.1.282: block + trailer", body(CLAUDE_CODE, messages=automatic(RECAP_PROMPT)), "recap"),
+        ("recap, cli 2.1.199: plain string", body(CLAUDE_CODE, messages=automatic(RECAP_PROMPT, plain=True)), "recap"),
+        ("/btw: still the side question", body(CLAUDE_CODE, messages=btw_new()), "btw"),
+        (
+            "security monitor quoting the marker in the transcript it grades",
+            body(SECURITY, max_tokens=64, stop=["</block>"], messages=monitor_transcript("quoted")),
+            None,
+        ),
+        (
+            "security monitor, even with a block opening with the marker",
+            body(SECURITY, max_tokens=64, stop=["</severity>"], messages=monitor_transcript("opening")),
+            None,
+        ),
+        (
+            "the marker mid-block: a conversation about suggestions",
+            body(CLAUDE_CODE, messages=user("look at this: " + SUGGESTION_PROMPT)),
+            None,
+        ),
+        (
+            "the marker in the HISTORY only: the main line after a suggestion",
+            body(CLAUDE_CODE, messages=automatic(SUGGESTION_PROMPT)
+                 + [{"role": "assistant", "content": "fix it"}] + user("ordinary prompt")),
+            None,
+        ),
+        ("ordinary conversation", body(CLAUDE_CODE, messages=user("ping")), None),
+        ("malformed body", None, None),
+    ],
+)
+def test_side_call_kind(case, request_body, expected):
+    runtime = ClaudeCodeRuntime()
+    assert runtime.side_call_kind(request_body) == expected, case
+    assert runtime.is_side_question(request_body) is (expected == "btw"), case
+    if expected in ("suggestion", "recap"):
+        assert runtime.side_question_text(request_body) is None, case
+
+
+def test_security_monitor_quoting_the_marker_keeps_its_label():
+    request_body = body(SECURITY, max_tokens=64, stop=["</block>"], messages=monitor_transcript("opening"))
+    assert ClaudeCodeRuntime().service_label(request_body) == "security 2"
+
+
 def test_other_runtimes_have_no_side_question():
     from agentspy_server.runtimes.opencode import OpencodeRuntime
 
     assert OpencodeRuntime().is_side_question(body(CLAUDE_CODE, messages=btw_new())) is False
     assert OpencodeRuntime().side_question_text(body(CLAUDE_CODE, messages=btw_new())) is None
+    assert OpencodeRuntime().side_call_kind(body(CLAUDE_CODE, messages=automatic(RECAP_PROMPT))) is None
 
 
 # -- persistence: the label must not regress -------------------------------
@@ -335,15 +423,34 @@ def test_backfill_relabels_existing_sessions(tmp_path):
     store.close()
 
     reopened = Store(db)  # the migration runs on open
-    assert title_of(reopened, "syn-3") == "suggestions"
+    assert title_of(reopened, "syn-3") == "suggestion"
     assert title_of(reopened, "syn-4") == "security 2"
     assert title_of(reopened, "real") is None
     reopened.close()
 
     # idempotent: reopening changes nothing
     again = Store(db)
-    assert title_of(again, "syn-3") == "suggestions"
+    assert title_of(again, "syn-3") == "suggestion"
     again.close()
+
+
+def test_backfill_renames_the_obsolete_suggestions_label(tmp_path):
+    """`suggestions` named a session by any suggestion marker in its history:
+    a session left with its side calls (no parent row to move them to) is
+    named by the first one, as ingest would name it today."""
+    db = tmp_path / "obsolete.db"
+    store = Store(db)
+    store.upsert_session("syn-7", title="suggestions", started_at=1.0)
+    _round_trip(store, "syn-7", body(CLAUDE_CODE, messages=automatic(RECAP_PROMPT, plain=True)), 1.0)
+    _round_trip(store, "syn-7", body(CLAUDE_CODE, messages=automatic(SUGGESTION_PROMPT, plain=True)), 2.0)
+    store._conn.execute("PRAGMA user_version = 2")  # as left by the /btw-only scan
+    store._conn.commit()
+    store.close()
+
+    reopened = Store(db)
+    assert title_of(reopened, "syn-7") == "recap"
+    assert {e["subkind"] for e in reopened.get_session_events("syn-7")} == {"recap", "suggestion"}
+    reopened.close()
 
 
 @pytest.mark.parametrize("order", ["generic first", "specific first"])

@@ -1007,12 +1007,27 @@ def test_side_question_reaches_the_lists_with_its_question(tmp_path):
     store.close()
 
 
-def test_side_question_migration_puts_the_calls_on_the_main_session(tmp_path):
-    """The shapes measured on the live DB: cli 2.1.219 side questions in a
-    synthetic child of their own, or in one shared with suggestions (a failed
-    attempt and its retry among them); a cli 2.1.282 one already on the main
-    session, unflagged. Moved or flagged, with the question in the summary;
-    the emptied child is deleted, the shared one survives."""
+def _automatic_payload(prompt, *, system="sys"):
+    """A suggestion or a recap as recorded by cli 2.1.219: the instruction as
+    the plain-string last user message."""
+    return {"request": {"body": {"system": system, "messages": [
+        {"role": "user", "content": "first prompt"},
+        {"role": "assistant", "content": "…"},
+        {"role": "user", "content": prompt},
+    ]}}, "response": {}}
+
+
+_SUGGESTION = "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]"
+_RECAP = "The user stepped away and is coming back. Recap in under 40 words…"
+
+
+def test_side_call_migration_puts_the_calls_on_the_main_session(tmp_path):
+    """The shapes measured on the live DB: cli 2.1.219 side calls in a
+    synthetic child of their own, or in one shared by side questions,
+    suggestions and recaps (a failed attempt and its retry among them); a cli
+    2.1.282 one already on the main session, unflagged. Moved or flagged, with
+    the question in the `/btw` summary; the emptied children are deleted, a
+    child holding something else survives."""
     from agentspy_server.store import _dedup_key
 
     path = tmp_path / "btw-mig.db"
@@ -1032,8 +1047,20 @@ def test_side_question_migration_puts_the_calls_on_the_main_session(tmp_path):
     store.upsert_session("syn-shared", title="suggestions", parent_session_id="real-1")
     suggestion = store.insert_event(
         session_id="syn-shared", kind="round_trip", turn_index=1, ts_start=11.0, ts_end=12.0,
+        payload=_automatic_payload(_SUGGESTION, system="rewritten"),
+    )
+    store.upsert_session("syn-other", title="service", parent_session_id="real-1")
+    recap = store.insert_event(
+        session_id="syn-other", kind="round_trip", turn_index=1, ts_start=12.0, ts_end=12.5,
+        payload=_automatic_payload(_RECAP, system="rewritten"),
+    )
+    # the main line's next round trip after a recap: the instruction is in
+    # the HISTORY only — not a side call, and it keeps the child alive
+    unrelated = store.insert_event(
+        session_id="syn-other", kind="round_trip", turn_index=2, ts_start=12.6, ts_end=12.9,
         payload={"request": {"body": {"system": "rewritten", "messages": [
-            {"role": "user", "content": "[SUGGESTION MODE: …]"}]}}, "response": {}},
+            {"role": "user", "content": _RECAP}, {"role": "assistant", "content": "…"},
+            {"role": "user", "content": "go on"}]}}, "response": {}},
     )
     failed = store.insert_event(
         session_id="syn-shared", kind="round_trip", turn_index=3, ts_start=13.0, ts_end=13.5,
@@ -1052,12 +1079,14 @@ def test_side_question_migration_puts_the_calls_on_the_main_session(tmp_path):
     store.close()
 
     store = Store(path)  # the migration runs at startup
-    rows = {i: _event_row(store, i) for i in (main, alone, suggestion, failed, retry, in_place)}
-    assert [(rows[i]["session_id"], rows[i]["subkind"], rows[i]["turn_index"])
-            for i in (main, alone, suggestion, failed, retry, in_place)] == [
+    ids = (main, alone, suggestion, recap, unrelated, failed, retry, in_place)
+    rows = {i: _event_row(store, i) for i in ids}
+    assert [(rows[i]["session_id"], rows[i]["subkind"], rows[i]["turn_index"]) for i in ids] == [
         ("real-1", None, 14),
         ("real-1", "btw", 14),
-        ("syn-shared", None, 1),
+        ("real-1", "suggestion", 15),
+        ("real-1", "recap", 15),
+        ("syn-other", None, 2),
         ("real-1", "btw", 15),
         ("real-1", "btw", 15),
         ("real-1", "btw", 15),
@@ -1066,21 +1095,46 @@ def test_side_question_migration_puts_the_calls_on_the_main_session(tmp_path):
     assert row["dedup_key"] == _dedup_key(
         "real-1", "round_trip", "btw", row["ts_start"], row["ts_end"], row["payload"]
     )
-    assert {s["id"] for s in store.get_sessions()} == {"real-1", "syn-shared"}
+    assert {s["id"] for s in store.get_sessions()} == {"real-1", "syn-other"}
     questions = {e["id"]: e["btw_question"] for e in store.get_session_events("real-1")
                  if e["kind"] == "round_trip"}
-    assert questions == {main: None, alone: "first?", failed: "second?", retry: "second?",
-                         in_place: "third?"}
-    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert questions == {main: None, alone: "first?", suggestion: None, recap: None,
+                         failed: "second?", retry: "second?", in_place: "third?"}
+    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 3
 
     # later starts: the level is set, no payload is read again
     statements: list[str] = []
     store._conn.set_trace_callback(statements.append)
     with store._lock:
-        counts = store._migrate_side_questions_locked()
+        counts = store._migrate_side_calls_locked()
     store._conn.set_trace_callback(None)
     assert not any(counts.values())
     assert not any("payload" in sql.lower() for sql in statements)
+    store.close()
+
+
+def test_side_call_migration_rescans_a_db_left_at_the_btw_level(tmp_path):
+    """Level 2 was the scan of this branch for `/btw` alone: a DB left there
+    is scanned again, the side questions already flagged are not candidates."""
+    path = tmp_path / "level2.db"
+    store = Store(path)
+    store.upsert_session("real-1", started_at=1.0)
+    btw = store.insert_event(
+        session_id="real-1", kind="round_trip", subkind="btw", turn_index=1, ts_start=2.0,
+        ts_end=3.0, payload=_btw_payload(),
+    )
+    suggestion = store.insert_event(
+        session_id="real-1", kind="round_trip", turn_index=1, ts_start=4.0, ts_end=5.0,
+        payload=_automatic_payload(_SUGGESTION),
+    )
+    store._conn.execute("PRAGMA user_version = 2")
+    store._conn.commit()
+    store.close()
+
+    store = Store(path)
+    assert _event_row(store, btw)["subkind"] == "btw"
+    assert _event_row(store, suggestion)["subkind"] == "suggestion"
+    assert [s["subkind"] for s in store.get_session_stats("real-1")] == ["btw", "suggestion"]
     store.close()
 
 
@@ -1200,8 +1254,8 @@ def test_advisor_migration_backfills_once(tmp_path):
     store = Store(path)  # the migration runs at startup
     assert [s["advisor"] for s in store.get_session_stats("s1")] == [_ADVISOR_RECORD, None]
     assert _summaries(store) == live  # identical to the rows summarized live
-    # level 2: the side-question scan, right after, raises it once more
-    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    # level 3: the side-call scan, right after, raises it once more
+    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 3
     store.close()
 
     # later starts: the level is set, no payload is read again
@@ -1248,7 +1302,7 @@ def test_advisor_migration_rebuilds_the_records_of_an_older_shape(tmp_path):
                 (json.dumps(data, ensure_ascii=False), event_id),
             )
     conn.commit()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     conn.close()
 
     store = Store(path)

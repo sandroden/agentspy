@@ -1,3 +1,5 @@
+import pytest
+
 from agentspy_server.correlate import Correlator
 
 
@@ -778,4 +780,100 @@ def test_side_question_fingerprint_is_not_restored_after_a_restart(tmp_path):
     suggestion = correlator.correlate_round_trip(_rt("real-1", "sys-rewritten", "first prompt"))
     assert suggestion["session_id"].startswith("syn-")
     assert correlator.correlate_round_trip(_btw_rt("real-1", system="sys-rewritten"))["session_id"] == "real-1"
+    store.close()
+
+
+# -- side calls started by the CLI: suggestion and recap ------------------------
+
+SUGGESTION = "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]"
+RECAP = "The user stepped away and is coming back. Recap in under 40 words…"
+
+
+def _automatic_rt(session_key, instruction, *, system="sys", first="first prompt"):
+    """The main history with the CLI's instruction as the last user message
+    (cli 2.1.282 shape: block + advisor trailer)."""
+    return {
+        "request": {
+            "headers": {"x-claude-code-session-id": session_key},
+            "body": {
+                "system": system,
+                "messages": [
+                    {"role": "user", "content": first},
+                    {"role": "assistant", "content": "done"},
+                    {"role": "user", "content": [
+                        {"type": "text", "text": instruction},
+                        {"type": "text", "text": "Never consult the advisor tool."},
+                    ]},
+                ],
+            },
+        },
+        "response": {"message": {"content": [{"type": "text", "text": "commit it"}]}},
+    }
+
+
+@pytest.mark.parametrize("instruction, kind", [(SUGGESTION, "suggestion"), (RECAP, "recap")])
+def test_automatic_side_call_with_the_main_fingerprint_is_flagged_in_its_turn(instruction, kind):
+    """cli 2.1.276+: the main history as is — the fingerprint finds the main
+    session; the call is flagged, opens no turn."""
+    correlator = Correlator()
+    _hooked_main(correlator)
+    correlator.correlate_hook({"session_id": "real-1", "hook_event_name": "Stop"})
+
+    info = correlator.correlate_round_trip(_automatic_rt("real-1", instruction))
+    assert info["session_id"] == "real-1"
+    assert info["subkind"] == kind
+    assert info["turn_index"] == 1 and info["is_new_turn"] is False
+
+
+@pytest.mark.parametrize("instruction, kind", [(SUGGESTION, "suggestion"), (RECAP, "recap")])
+def test_automatic_side_call_with_a_rewritten_history_reaches_the_main_session(instruction, kind):
+    """cli 2.1.219: a fingerprint of its own, shared by every side call forked
+    from the same rewrite. The header names the session and nothing claims
+    the fingerprint, so each side call reaches the main line on its own."""
+    correlator = Correlator()
+    _hooked_main(correlator)
+
+    first = correlator.correlate_round_trip(_automatic_rt("real-1", instruction, system="sys-rewritten"))
+    second = correlator.correlate_round_trip(_btw_rt("real-1", system="sys-rewritten"))
+    third = correlator.correlate_round_trip(_automatic_rt("real-1", instruction, system="sys-rewritten"))
+    assert [(i["session_id"], i["subkind"]) for i in (first, second, third)] == [
+        ("real-1", kind), ("real-1", "btw"), ("real-1", kind),
+    ]
+    assert not any(i["is_new_session"] for i in (first, second, third))
+
+
+def test_automatic_side_call_leaves_the_pending_prompt_alone():
+    """The suggestion fires as the turn ends, possibly after the user typed
+    the next prompt: the prompt stays for the round trip that answers it."""
+    correlator = Correlator()
+    _hooked_main(correlator)
+    correlator.correlate_hook(
+        {"session_id": "real-1", "hook_event_name": "UserPromptSubmit", "prompt": "next"}
+    )
+    correlator.correlate_round_trip(_automatic_rt("real-1", SUGGESTION, system="other"))
+
+    main = correlator.correlate_round_trip(_rt("real-1", "sys-2", "next"))
+    assert main["session_id"] == "real-1"
+    assert main["turn_index"] == 2
+
+
+def test_automatic_side_call_fingerprint_is_not_restored_after_a_restart(tmp_path):
+    from agentspy_server.store import Store
+
+    store = Store(tmp_path / "t.db")
+    store.upsert_session("real-1", started_at=1.0)
+    store.insert_event(
+        session_id="real-1", kind="hook", subkind="UserPromptSubmit", turn_index=1, ts_start=1.0,
+        payload={"session_id": "real-1", "hook_event_name": "UserPromptSubmit", "prompt": "p"},
+    )
+    store.insert_event(
+        session_id="real-1", kind="round_trip", subkind="recap", turn_index=1,
+        ts_start=2.0, ts_end=3.0, payload=_automatic_rt("real-1", RECAP, system="sys-rewritten"),
+    )
+
+    correlator = Correlator()
+    snap = store.rehydration_snapshot(0)
+    correlator.rehydrate(snap["sessions"], snap["events"])
+    other = correlator.correlate_round_trip(_rt("real-1", "sys-rewritten", "first prompt"))
+    assert other["session_id"].startswith("syn-")
     store.close()

@@ -20,13 +20,25 @@ from .claude_code_artifacts import extract_artifact_content, extract_artifacts
 _SECURITY_MONITOR_PREFIX = "You are a security monitor for autonomous AI coding agents"
 _AGENT_SDK_PREFIX = "You are a Claude agent, built on Anthropic's Claude Agent SDK"
 
-# Suggestions and title generation share the system prompt with a real
-# conversation: the only discriminant is the marker opening the injected user
-# message. Title generation wraps the conversation in <session>…</session> and
-# then asks for the title (in the user's language, so the instruction that
-# follows is not a stable marker — the wrapper is).
-_SUGGESTION_MARKER = "[SUGGESTION MODE"
+# Title generation shares the system prompt with a real conversation: the only
+# discriminant is the marker in the messages. It wraps the conversation in
+# <session>…</session> and then asks for the title (in the user's language, so
+# the instruction that follows is not a stable marker — the wrapper is).
 _TITLE_MARKER = "<session>"
+
+# Two side calls the CLI starts ON ITS OWN, on the main line's request (same
+# system, tools, model and session header) with an instruction as the LAST user
+# message. Measured on the live DB (2026-10-02: 18 suggestions, 35 recaps, cli
+# 2.1.199 → 2.1.282): the instruction OPENS the first text block of that
+# message — a plain string up to cli 2.1.219, a block followed by
+# `Never consult the advisor tool.` from 2.1.276. The suggestion predicts the
+# user's next prompt, the recap summarizes where things stand (fired ~3 minutes
+# after the turn's Stop: 25 of 28 within 180-220 s). The suggestion marker is also
+# QUOTED by the security monitor, inside the transcript it grades (136 round
+# trips): mid-block, never opening one — and that system prompt is excluded
+# anyway.
+_SUGGESTION_MARKER = "[SUGGESTION MODE"
+_RECAP_MARKER = "The user stepped away and is coming back"
 
 # The compaction call is the main conversation with a summary instruction
 # appended, as a text block of its own, to the LAST user message. Both phrases
@@ -113,7 +125,18 @@ class ClaudeCodeRuntime(AgentRuntime):
     hook_session_start = "SessionStart"
     hook_pre_compact = "PreCompact"
     compaction_hint = _COMPACTION_TASK
-    side_question_hint = "This is a side question from the user"
+    # The suggestion and recap hints are the markers OPENING a JSON string, as
+    # the store serializes payloads (``json.dumps`` default separators): the
+    # same marker quoted inside another string has its quotes escaped and does
+    # not match. Measured on the live DB (2026-10-02, 1524 round trips): the
+    # bare markers let 421 payloads (684 MB) through to the JSON parser — the
+    # security monitor's transcripts and the conversations about these calls
+    # — these let 63 through, every side call among them.
+    side_call_hints = (
+        "This is a side question from the user",
+        '": "' + _SUGGESTION_MARKER,
+        '": "' + _RECAP_MARKER,
+    )
 
     # The tool_use id of the API conversation travels in the params._meta of
     # the JSON-RPC tools/call towards the MCP servers.
@@ -241,34 +264,46 @@ class ClaudeCodeRuntime(AgentRuntime):
                 texts.append(text)
         return texts
 
-    def _side_question_tail(self, body: Any) -> list[str] | None:
-        """The text blocks of the last user message from the side-question
-        reminder onwards, or None if that message carries none."""
+    def _side_call(self, body: Any) -> tuple[str, list[str]] | None:
+        """The kind of side call and the text blocks of the last user message
+        from its marker onwards, or None."""
+        if not isinstance(body, dict) or _system_starts_with(body, _SECURITY_MONITOR_PREFIX):
+            return None
         texts = self._last_user_texts(body)
         for i, text in enumerate(texts):
             if _SIDE_QUESTION_MARKER in text[:_MARKER_WINDOW]:
-                return texts[i:]
+                return "btw", texts[i:]
+            opening = text.lstrip()
+            if opening.startswith(_SUGGESTION_MARKER):
+                return "suggestion", texts[i:]
+            if opening.startswith(_RECAP_MARKER):
+                return "recap", texts[i:]
         return None
 
-    def is_side_question(self, body: Any) -> bool:
-        """True for the call that answers a `/btw` question.
+    def side_call_kind(self, body: Any) -> str | None:
+        """``'btw'``, ``'suggestion'``, ``'recap'`` or None.
 
         Stateless and read off the LAST user message only, like
         ``is_compaction``: from the second side question of a session on, the
         earlier ones may sit in the history (the thread of side questions is
-        replayed to the next one), and a conversation ABOUT `/btw` quotes the
-        reminder elsewhere. Only a block that OPENS with the reminder counts.
+        replayed to the next one), and a conversation ABOUT these calls quotes
+        their markers elsewhere. Only a block that OPENS with the marker counts
+        (the `/btw` reminder within ``_MARKER_WINDOW``, as measured). The
+        security monitor is excluded by its system prompt: the transcript it
+        grades is its last user message, and it quotes the markers.
         """
-        return self._side_question_tail(body) is not None
+        found = self._side_call(body)
+        return found[0] if found else None
 
     def side_question_text(self, body: Any) -> str | None:
         """The question as the user typed it: what follows the reminder in its
         own block (cli 2.1.219) and the text blocks after it (cli 2.1.282),
         without the advisor trailer and other reminders. None when the request
         is not a side question or the question cannot be found."""
-        tail = self._side_question_tail(body)
-        if tail is None:
+        found = self._side_call(body)
+        if found is None or found[0] != "btw":
             return None
+        tail = found[1]
         head = tail[0]
         close = head.find(_REMINDER_CLOSE)
         parts = [head[close + len(_REMINDER_CLOSE):] if close != -1 else ""]
@@ -285,11 +320,11 @@ class ClaudeCodeRuntime(AgentRuntime):
         Every discriminant below was read off the live DB, never guessed: see
         the table in the OKF note (/design/service-traffic.md). The order
         matters — the safety monitor is recognized by its own system prompt,
-        while suggestions run on the SAME `You are Claude Code…` prompt as a
-        real conversation and are only told apart by the marker in the
-        messages. The compaction and the side question come before those two:
-        they are read off the last user message only, while their markers are
-        searched in the WHOLE history — which both calls carry in full.
+        while title generation runs on the SAME `You are Claude Code…` prompt
+        as a real conversation and is only told apart by the marker in the
+        messages. The compaction and the side calls come before it: they are
+        read off the last user message only, while the title marker is
+        searched in the WHOLE history — which those calls carry in full.
         """
         if not isinstance(body, dict):
             return None
@@ -322,14 +357,16 @@ class ClaudeCodeRuntime(AgentRuntime):
         if self.is_compaction(body):
             return "compaction"
 
-        # Same reason, same place: a side question carries the whole history,
-        # where the suggestion and title markers may well sit. It is attributed
-        # to the session it reads; this label names a call that could not be.
-        if self.is_side_question(body):
-            return "btw"
-
-        if _has_marker(body, _SUGGESTION_MARKER):
-            return "suggestions"
+        # Same reason, same place: a side call (`btw`, `suggestion`, `recap`)
+        # carries the whole history, where the title marker may well sit. It is
+        # attributed to the session it reads; this label names a call that
+        # could not be. It replaces the old `suggestions`, which searched the
+        # WHOLE history for the suggestion marker: a session it named held
+        # suggestions, recaps and side questions alike (one rewritten history,
+        # one fingerprint — cli 2.1.219).
+        side = self.side_call_kind(body)
+        if side:
+            return side
 
         if _has_marker(body, _TITLE_MARKER):
             return "title"
