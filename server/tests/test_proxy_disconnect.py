@@ -71,3 +71,14 @@ def test_client_disconnect_mid_stream_still_records_the_round_trip(tmp_path):
                     break
                 time.sleep(0.01)
             assert sessions, "the interrupted round trip was not recorded"
+            # who closed it is recorded, and the summary says the stream was cut
+            session_id = sessions[0]["id"]
+            for _ in range(300):
+                events = client.get(f"/api/sessions/{session_id}/events").json()
+                if events:
+                    break
+                time.sleep(0.01)
+            rt = next(e for e in events if e["kind"] == "round_trip")
+            assert rt["truncated"] == {"closed_by": "client", "blocks": []}
+            detail = client.get(f"/api/events/{rt['id']}").json()
+            assert detail["payload"]["response"]["closed_by"] == "client"

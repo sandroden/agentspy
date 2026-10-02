@@ -61,7 +61,11 @@ needed by incremental ingest (see below).
   `artifacts` (inventory, never the content), `advisor` (only when the
   round trip ran one, see below), `btw_question` (only on a side question:
   the question the user typed, 500 chars at most — `input_snippet` there is
-  the opening of the whole main conversation), plus what the
+  the opening of the whole main conversation), `truncated` (only on a
+  stream cut before the end of the message: `{closed_by, blocks}`) and
+  `interruption` (only on a request carrying the CLI's interruption marker:
+  `{phase, marker, rejected_tool_ids, prompt}` — see
+  [service traffic](/design/service-traffic.md), "User interruptions"), plus what the
   [rehydration](/design/correlation.md) needs — `fingerprint` (already
   computed, `null` without a user message) and `tool_use_ids`; for hooks
   `tool_hint` and, on `UserPromptSubmit`, the WHOLE `prompt` (the
@@ -246,6 +250,23 @@ no longer candidates.
 - Skipped by a runtime with no `side_call_hints` (opencode, codex).
   Blind spot, as for the advisor: a side call recorded by an older
   collector after the level was set stays unflagged.
+
+# Interruption migration
+
+`_migrate_interruptions_locked` (store startup, right after the side
+calls) gives the recorded round trips their `truncated` / `interruption`
+summary fields — the advisor's way again: the keys exist only on those
+round trips (no `SUMMARY_VERSION` bump) and the payloads are looked at
+**once**, `PRAGMA user_version` level **4**. The cut streams are found on
+light columns (`status = 200 AND stop_reason IS NULL`); the marker is not,
+so every round trip with a current summary is read as BLOB with a byte test
+(`AgentRuntime.interruption_hint`, the marker opening a JSON string)
+before any JSON parsing; the recognizers have the last word and a row is
+rewritten only if it gains a key. Measured on a `.backup` copy of the live
+DB (1 GB, 1536 round trips, 2026-10-02): 2 cut streams (4289, 4292), 3
+markers (3891, 4285, 4290); ~1.5 s once, nothing afterwards. Skipped
+partly by a runtime with no hint (the cut streams are still found). Same
+blind spot as the advisor.
 
 # Overtaken round trips: turn fixed on light data
 

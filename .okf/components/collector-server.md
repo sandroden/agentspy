@@ -30,7 +30,7 @@ the Correlator's rehydration window at startup, see
 | Module | Role |
 |--------|------|
 | `app.py` | Starlette assembly: `create_app(db_path, upstream)` for isolated instances (tests), `main()` reads env and launches uvicorn. `_handle_round_trip()` connects proxy → correlate → store → WS. Serves `/ui/*` from `frontend/dist` with SPA fallback; catch-all → proxy. |
-| `proxy.py` | `ProxyForwarder.forward()`: pure provider-agnostic transport — streaming forward, redaction of sensitive headers, timing, record emission. Body analysis and SSE reconstruction delegated to the provider. |
+| `proxy.py` | `ProxyForwarder.forward()`: pure provider-agnostic transport — streaming forward, redaction of sensitive headers, timing, record emission. Body analysis and SSE reconstruction delegated to the provider. A stream the upstream did not end is marked `response.closed_by` = `client` (the client went away: an interruption) or `upstream_error`. |
 | `providers/` | [Provider layer](/design/adapter-layers.md): `base.py` (`ProviderAdapter`, `StreamCollector`) + `anthropic.py` (`SSECollector`, `analyze_request_body`, usage normalization, `advisor_summary`: the advisor call made inside a round trip). Registry via `get_provider()`. |
 | `runtimes/` | [Agent runtime layer](/design/adapter-layers.md): `base.py` (`AgentRuntime`) + `claude_code.py` (hook vocabulary, session header, tool hints, slash-commands) + `claude_code_artifacts.py` (formerly `context_artifacts.py`; labels each CLAUDE.md — and AGENTS.md, which Claude Code reads where there is no CLAUDE.md — organization / global / project from the scope the marker's description names, the path only as fallback; the `Contents of` marker is matched on a line of its own and its path may contain spaces, as the macOS managed policy under `Application Support` does). Registry via `get_runtime()`. |
 | `correlate.py` | Assigns round trips to sessions/turns/subagents — the most delicate part; the Claude Code vocabulary comes from the runtime. A round trip takes the turn open when it started, not when it was recorded (rule 8). See [correlation](/design/correlation.md). |
@@ -51,7 +51,9 @@ to the session it compacts (`AgentRuntime.is_compaction`, False for a
 runtime that does not know the notion), `btw` / `suggestion` / `recap`
 for a side call, attributed to the session it reads
 (`AgentRuntime.side_call_kind`). The per-round-trip stats expose
-it, like `status`, from a light column.
+it, like `status`, from a light column. The two traces of a user
+interruption (`truncated`, `interruption`) travel in the summary instead
+(see [service traffic](/design/service-traffic.md)).
 
 Startup rehydration lives in `_rehydrate_correlator()`, a function of its
 own and not inline in `lifespan`: a local of the `lifespan` generator

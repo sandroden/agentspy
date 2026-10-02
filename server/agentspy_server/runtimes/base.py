@@ -64,6 +64,9 @@ class AgentRuntime(ABC):
     # kind, any of which lets a stored payload through to the real test.
     # Empty = the runtime has no side calls.
     side_call_hints: tuple[str, ...] = ()
+    # Same, for the trace an interruption leaves (see ``interruption``).
+    # Empty = the runtime has no such trace.
+    interruption_hint: str = ""
     # Key with which the runtime passes the tool_use id inside the JSON-RPC tools/call.
     mcp_tool_use_id_key: str = ""
     # Prefix of the reminder blocks the runtime puts alongside the user prompt.
@@ -177,6 +180,18 @@ class AgentRuntime(ABC):
     def side_question_text(self, body: Any) -> str | None:
         """The question the user typed, for a side-question request; None
         otherwise (or for a runtime without the notion)."""
+        return None
+
+    def interruption(self, body: Any) -> dict | None:
+        """The trace of a user interruption the request carries, or None.
+
+        The model API never learns of an interruption when it happens: the
+        client closes the stream, or rejects the running tool, and says so in
+        the NEXT request, next to the user's new prompt. Concrete (returns
+        None) so a runtime without the notion can ignore the question.
+        Expected keys: ``phase`` (``"tool"`` / ``"generation"``), ``marker``,
+        ``rejected_tool_ids``, ``prompt`` (None when nothing was typed).
+        """
         return None
 
     def extract_artifact_content(self, body: Any, key: str) -> dict[str, Any] | None:

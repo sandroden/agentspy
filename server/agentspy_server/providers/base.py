@@ -110,3 +110,17 @@ class ProviderAdapter(ABC):
         ``snippet``, the opening of a readable advice ("" otherwise).
         """
         return None
+
+    def stream_truncated(self, response: Any) -> dict | None:
+        """What is known of a streamed response that ENDED before the message
+        did, or None for a complete one (and for a non-streamed response).
+
+        HTTP 200 and no error, yet the provider's end-of-message event never
+        came: the stream was cut — by the client (Esc, a prompt sent while the
+        model wrote), or by the network. Concrete (returns None) so a provider
+        without the notion can ignore the question. Expected keys:
+        ``closed_by`` (``"client"``, ``"upstream_error"``, or None when the
+        proxy did not record who closed it) and ``blocks``, the types of the
+        content blocks the stream had started.
+        """
+        return None

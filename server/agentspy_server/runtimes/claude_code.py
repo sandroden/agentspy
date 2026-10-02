@@ -60,6 +60,20 @@ _SIDE_QUESTION_MARKER = "<system-reminder>This is a side question from the user"
 _SIDE_QUESTION_TRAILER = "Never consult the advisor tool."
 _REMINDER_CLOSE = "</system-reminder>"
 
+# What Claude Code sends after the user interrupts it — Esc, or a prompt sent
+# while it works (C-x C-s). The API never learns of the interruption when it
+# happens: the marker rides in the NEXT request, as a text block of its own in
+# the LAST user message, after the tool results and before the new prompt —
+# one message, appended to the context like any other. Measured on the live DB
+# (2026-10-02, 3 requests, cli 2.1.278 / 2.1.287): `[Request interrupted by
+# user for tool use]` when a tool was running, its `tool_result` replaced by
+# the rejection below (is_error, no output of the command); `[Request
+# interrupted by user]` when Claude was writing, and then nothing of the cut
+# answer comes back — the request is the previous one plus this message.
+_INTERRUPTION_MARKER = "[Request interrupted by user"
+_INTERRUPTION_TOOL_MARKER = "[Request interrupted by user for tool use]"
+_TOOL_REJECTED = "The user doesn't want to"
+
 # The marker opens its block; scanning the whole transcript (tens of thousands
 # of characters per request) to find it elsewhere would cost more than it gives.
 _MARKER_WINDOW = 200
@@ -137,6 +151,9 @@ class ClaudeCodeRuntime(AgentRuntime):
         '": "' + _SUGGESTION_MARKER,
         '": "' + _RECAP_MARKER,
     )
+    # The marker OPENING a JSON string, as for the suggestion: quoted inside
+    # another string (a conversation about interruptions) its quotes are escaped.
+    interruption_hint = '": "' + _INTERRUPTION_MARKER
 
     # The tool_use id of the API conversation travels in the params._meta of
     # the JSON-RPC tools/call towards the MCP servers.
@@ -313,6 +330,66 @@ class ClaudeCodeRuntime(AgentRuntime):
         ]
         question = "\n".join(p.strip() for p in parts if p.strip())
         return question or None
+
+    def interruption(self, body: Any) -> dict | None:
+        """What the LAST user message says of an interruption, or None.
+
+        Read off the last user message only, like the side calls: once sent,
+        the marker stays in the history of every later request. Only a text
+        block that OPENS with the marker counts. Keys: ``phase`` — ``"tool"``
+        (a tool was running) or ``"generation"`` (Claude was writing);
+        ``marker``, the block as sent; ``rejected_tool_ids``, the tool calls
+        whose ``tool_result`` in that message is the rejection (the command's
+        output never reached the model); ``prompt``, what the user typed after
+        the marker (reminders left out), None when nothing follows it.
+        """
+        if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+            return None
+        if _system_starts_with(body, _SECURITY_MONITOR_PREFIX):
+            return None  # its transcript is the last user message: it may quote one
+        last = self.last_user_message(body["messages"])
+        if last is None:
+            return None
+        content = last.get("content")
+        blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+        marker_at = next(
+            (
+                i for i, b in enumerate(blocks)
+                if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+                and b["text"].lstrip().startswith(_INTERRUPTION_MARKER)
+            ),
+            None,
+        )
+        if marker_at is None:
+            return None
+        marker = blocks[marker_at]["text"].strip()
+        rejected = []
+        for b in blocks[:marker_at]:
+            if not (isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error")):
+                continue
+            result = b.get("content")
+            if isinstance(result, list):
+                result = " ".join(
+                    x.get("text", "") for x in result if isinstance(x, dict) and x.get("type") == "text"
+                )
+            if isinstance(result, str) and result.lstrip().startswith(_TOOL_REJECTED) and b.get("tool_use_id"):
+                rejected.append(b["tool_use_id"])
+        typed = []
+        for b in blocks[marker_at + 1:]:
+            text = b.get("text") if isinstance(b, dict) and b.get("type") == "text" else None
+            if isinstance(text, str) and text.strip() and not self.is_system_reminder(text.lstrip()):
+                typed.append(text.strip())
+        # the marker block may carry the prompt itself, after the bracket
+        rest = marker[marker.find("]") + 1:].strip() if "]" in marker else ""
+        if rest:
+            marker = marker[: marker.find("]") + 1]
+            typed.insert(0, rest)
+        return {
+            "phase": "tool" if marker.startswith(_INTERRUPTION_TOOL_MARKER) else "generation",
+            "marker": marker,
+            "rejected_tool_ids": rejected,
+            "prompt": "\n".join(typed)[:500] or None,
+        }
 
     def service_label(self, body: Any) -> str | None:
         """Which piece of CLI machinery this request belongs to.

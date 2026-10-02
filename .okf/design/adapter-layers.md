@@ -57,7 +57,12 @@ inside this round trip? It is wire shape (`usage.iterations`, the
 `server_tool_use` / `advisor_tool_result` blocks), hence provider and not
 runtime knowledge; the `Store` takes a `provider` next to its `runtime`
 and asks it in `build_summary`. See
-[token accounting](/design/token-accounting.md).
+[token accounting](/design/token-accounting.md). Another:
+`stream_truncated(response)` (default `None`) — did the stream end before
+the message did (HTTP 200, no stop reason, no error)? The proxy records
+who closed it (`response.closed_by`: `client` / `upstream_error`) and the
+provider reads it back; see [service traffic](/design/service-traffic.md),
+"User interruptions".
 
 `AgentRuntime` (runtimes/base.py): a declarative vocabulary
 (`session_id_header`, `hook_user_prompt`, `hook_pre/post_tool_use`,
@@ -77,7 +82,10 @@ machinery a request belongs to, default `None`) and `is_compaction(body)`
 `'recap'` — that reads the main context and answers outside it? default
 `None`), with `is_side_question(body)` derived from it and
 `side_question_text(body)` (which question the user typed in a `/btw`,
-default `None`) —
+default `None`), and `interruption(body)` with its prefilter
+`interruption_hint` (the trace of a user interruption in the last user
+message — the CLI's marker, the rejected tools, the new prompt — default
+`None`) —
 see [service traffic](/design/service-traffic.md). The Claude Code
 artifact inventory (formerly `context_artifacts.py`) is now
 `runtimes/claude_code_artifacts.py`, an implementation detail of

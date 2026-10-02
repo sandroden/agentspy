@@ -294,6 +294,17 @@ def build_summary(
         body = request_view(payload or {})
         if runtime.is_side_question(body):
             summary["btw_question"] = (runtime.side_question_text(body) or "")[:500]
+        # A user interruption, on either side — same rule again, the keys exist
+        # only on those round trips (see ``_migrate_interruptions_locked``):
+        # ``truncated`` on the round trip whose stream was cut before the end of
+        # the message, ``interruption`` on the request that carries the CLI's
+        # marker (and the user's new prompt) in its last user message.
+        truncated = provider.stream_truncated((payload or {}).get("response")) if provider else None
+        if truncated:
+            summary["truncated"] = truncated
+        interruption = runtime.interruption(body)
+        if interruption:
+            summary["interruption"] = interruption
     elif kind == "hook":
         if runtime.native_child_sessions and (payload or {}).get("turn_id"):
             summary["turn_id"] = payload["turn_id"]
@@ -376,6 +387,8 @@ class Store:
             # before the labels, like the compaction: no relabelling of the
             # sessions it empties
             self._migrate_side_calls_locked()
+            # level 4, after the side calls' level 3
+            self._migrate_interruptions_locked()
             self._migrate_overtaken_round_trips_locked()
             self._migrate_service_labels_locked()
             self._migrate_policy_claude_md_locked()
@@ -755,8 +768,11 @@ class Store:
     # the advisor record. Level 2: the side questions (`/btw`) alone — the
     # earlier code of this scan. Level 3: all the side calls (`/btw`,
     # suggestion, recap); a DB at level 2 is scanned again for the other two.
+    # Level 4: the user interruptions (``truncated`` / ``interruption``).
     _RESUMMARIZED_ADVISOR = 1
     _RESUMMARIZED_SIDE_CALLS = 3
+    # Level 4: the two traces of a user interruption (cut stream, marker).
+    _RESUMMARIZED_INTERRUPTIONS = 4
 
     def _migrate_advisor_summaries_locked(self) -> dict[str, int]:
         """Gives the round trips already recorded their ``advisor`` record, lock
@@ -935,6 +951,75 @@ class Store:
                 " %(btw)d side questions, %(suggestion)d suggestions, %(recap)d recaps;"
                 " %(moved)d moved to the main session, %(flagged)d flagged in place,"
                 " %(sessions_removed)d empty synthetic sessions removed", counts,
+            )
+        return counts
+
+    def _migrate_interruptions_locked(self) -> dict[str, int]:
+        """Gives the round trips already recorded the two summary fields of a
+        user interruption, lock already taken: ``truncated`` (the stream cut
+        before the end of the message) and ``interruption`` (the request that
+        carries the CLI's marker). New captures get them from
+        ``build_summary`` at ingest.
+
+        Same way as the advisor record: the keys exist only on those round
+        trips, so no ``SUMMARY_VERSION`` bump, and the payloads are looked at
+        ONCE (level 4 of ``PRAGMA user_version``). The cut streams ARE found on
+        light columns (HTTP 200, no stop reason); the marker is not, so every
+        round trip with a payload is read as BLOB, one at a time, with a byte
+        test (``AgentRuntime.interruption_hint``) before any JSON parsing; the
+        recognizers have the last word, and a row is rewritten only if its
+        summary gains a key. Rows without a current summary are left to the
+        lazy backfill. Must run AFTER the side calls' level 3.
+
+        Not covered, as for the advisor: a round trip recorded by an older
+        collector after the level was set keeps its summary as it was.
+        """
+        counts = {"scanned": 0, "truncated": 0, "interruption": 0}
+        hint = self.runtime.interruption_hint.encode("utf-8")
+        level = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if level >= self._RESUMMARIZED_INTERRUPTIONS:
+            return counts
+        candidates = self._conn.execute(
+            "SELECT e.id, e.subkind, (e.status = 200 AND e.stop_reason IS NULL) AS cut"
+            " FROM events e JOIN event_summaries s ON s.event_id = e.id"
+            " WHERE e.kind = 'round_trip' AND e.payload IS NOT NULL AND s.version = ?"
+            " ORDER BY e.id",
+            (SUMMARY_VERSION,),
+        ).fetchall()
+        for cand in candidates:
+            if not cand["cut"] and not hint:
+                continue
+            # one payload at a time: the big sessions carry MBs per round trip
+            blob = self._conn.execute(
+                "SELECT CAST(payload AS BLOB) FROM events WHERE id = ?", (cand["id"],)
+            ).fetchone()[0]
+            counts["scanned"] += 1
+            if not blob or not (cand["cut"] or (hint and hint in blob)):
+                continue
+            try:
+                summary = build_summary(
+                    "round_trip", cand["subkind"], json.loads(blob), self.runtime, self.provider
+                )
+            except Exception:  # never fatal: the row keeps the summary it has
+                logger.exception("agentspy: interruption migration: event %d skipped", cand["id"])
+                continue
+            del blob
+            found = [k for k in ("truncated", "interruption") if summary.get(k)]
+            if not found:
+                continue
+            for k in found:
+                counts[k] += 1
+            self._conn.execute(
+                "UPDATE event_summaries SET summary = ? WHERE event_id = ?",
+                (json.dumps(summary, ensure_ascii=False), cand["id"]),
+            )
+        self._conn.execute(
+            f"PRAGMA user_version = {max(level, self._RESUMMARIZED_INTERRUPTIONS)}"
+        )
+        if counts["scanned"]:
+            logger.info(
+                "agentspy: interruption migration: %(scanned)d round trips looked at,"
+                " %(truncated)d cut streams, %(interruption)d interruption markers", counts,
             )
         return counts
 
@@ -1427,6 +1512,14 @@ class Store:
             "advisor": summary.get("advisor"),
             # None, or the question of a side question (subkind 'btw')
             "btw_question": summary.get("btw_question"),
+            # ids of the tool calls in the response, in order: an interruption
+            # names the ones whose result was replaced by the rejection
+            "tool_use_ids": summary.get("tool_use_ids") or [],
+            # None, or what is known of a stream cut before the end of the message
+            "truncated": summary.get("truncated"),
+            # None, or the interruption marker this request carries (and the
+            # prompt the user sent with it)
+            "interruption": summary.get("interruption"),
         }
 
     def response_record(self, response_id: str) -> dict | None:
@@ -1580,6 +1673,11 @@ class Store:
                     "advisor": summary.get("advisor"),
                     # None, or the question of a side question (subkind 'btw')
                     "btw_question": summary.get("btw_question"),
+                    # None, or the stream was cut before the end of the message:
+                    # what it read is real, its partial answer was thrown away
+                    "truncated": summary.get("truncated"),
+                    # None, or the request carries the CLI's interruption marker
+                    "interruption": summary.get("interruption"),
                 }
             )
         return stats

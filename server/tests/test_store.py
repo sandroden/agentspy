@@ -1100,7 +1100,7 @@ def test_side_call_migration_puts_the_calls_on_the_main_session(tmp_path):
                  if e["kind"] == "round_trip"}
     assert questions == {main: None, alone: "first?", suggestion: None, recap: None,
                          failed: "second?", retry: "second?", in_place: "third?"}
-    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 4  # the interruption scan (level 4) runs right after
 
     # later starts: the level is set, no payload is read again
     statements: list[str] = []
@@ -1254,8 +1254,8 @@ def test_advisor_migration_backfills_once(tmp_path):
     store = Store(path)  # the migration runs at startup
     assert [s["advisor"] for s in store.get_session_stats("s1")] == [_ADVISOR_RECORD, None]
     assert _summaries(store) == live  # identical to the rows summarized live
-    # level 3: the side-call scan, right after, raises it once more
-    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    # level 3 then 4: the side-call and interruption scans, right after, raise it
+    assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 4
     store.close()
 
     # later starts: the level is set, no payload is read again
@@ -1302,7 +1302,7 @@ def test_advisor_migration_rebuilds_the_records_of_an_older_shape(tmp_path):
                 (json.dumps(data, ensure_ascii=False), event_id),
             )
     conn.commit()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
     conn.close()
 
     store = Store(path)

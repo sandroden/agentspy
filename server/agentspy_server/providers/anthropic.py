@@ -242,6 +242,24 @@ class AnthropicAdapter(ProviderAdapter):
             "cache_write_1h_tokens": creation.get("ephemeral_1h_input_tokens"),
         }
 
+    def stream_truncated(self, response: Any) -> dict | None:
+        """An SSE response with no stop reason and no error event: the stream
+        ended before ``message_delta`` brought the stop reason. Measured on the
+        live DB (2026-10-02, 1532 round trips): 2 such round trips, both cut by
+        Claude Code — rt 4289 (a prompt sent while it was writing: one
+        ``content_block_delta`` of an empty thinking block, `output_tokens` 8
+        as announced by ``message_start``, the final count never came) and
+        suggestion 4292 (closed before ``message_start``: ``usage: {}``)."""
+        if not isinstance(response, dict) or response.get("type") != "sse":
+            return None
+        if response.get("stop_reason") is not None or response.get("error"):
+            return None
+        content = (response.get("message") or {}).get("content") or []
+        return {
+            "closed_by": response.get("closed_by"),
+            "blocks": [b.get("type") for b in content if isinstance(b, dict)],
+        }
+
     def advisor_summary(self, response: Any) -> dict | None:
         # The advisor is a SERVER tool (`tools` entry of type `advisor_*`): the
         # API runs a second model over the whole transcript inside this one

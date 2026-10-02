@@ -131,6 +131,13 @@ class ProxyForwarder:
 
             async def tee():
                 first = True
+                # Who ended the stream, when it was not the upstream finishing
+                # it: the client going away (Claude Code closes it on Esc, or on
+                # a prompt sent while the model writes — and Codex right after
+                # response.completed) cancels this generator; a network error
+                # upstream raises out of aiter_bytes. Recorded for the provider
+                # to tell a cut stream from a complete one (stream_truncated).
+                closed_by = None
                 try:
                     async for chunk in upstream_resp.aiter_bytes():
                         if first:
@@ -138,6 +145,12 @@ class ProxyForwarder:
                             first = False
                         collector.feed(chunk)
                         yield chunk
+                except (GeneratorExit, anyio.get_cancelled_exc_class()):
+                    closed_by = "client"
+                    raise
+                except httpx.HTTPError:
+                    closed_by = "upstream_error"
+                    raise
                 finally:
                     # Codex closes immediately after response.completed, cancelling
                     # Starlette's stream task. Finish recording inside a shield so
@@ -146,6 +159,8 @@ class ProxyForwarder:
                         await upstream_resp.aclose()
                         record["timing"]["total_s"] = round(time.time() - t_start, 3)
                         record["response"] = collector.finalize()
+                        if closed_by:
+                            record["response"]["closed_by"] = closed_by
                         # The bytes have already been delivered to the client: a
                         # store error must not turn a successful round trip into 500.
                         try:

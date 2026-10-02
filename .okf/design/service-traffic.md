@@ -179,6 +179,62 @@ of [token accounting](/design/token-accounting.md). The compaction call is
 the one request that drops the advisor tool and its `system` section
 ([correlation](/design/correlation.md), rule 6).
 
+# User interruptions: no call of their own, two traces
+
+The user can interrupt Claude while it works — Esc, or a prompt sent while
+it is busy (C-x C-s in Claude Code). It is not a call: the model API never
+hears of it when it happens. Measured on the live DB (2026-10-02, 1536
+round trips, 3 interruptions: two in session 16d74db4 with cli 2.1.287, one
+in 9ea54ee7 with cli 2.1.278), it leaves two traces:
+
+- **The cut stream** — interrupted while Claude was *writing*: Claude Code
+  closes the SSE stream. The round trip ends HTTP 200 with no stop reason
+  and no error: rt 4289 got one `content_block_delta` of an empty thinking
+  block, 3.3 s; its `output_tokens` 8 is the count `message_start`
+  announces, not a final one (that comes with `message_delta`, which never
+  came) — what was billed is not known. What it **read** is real (82.2k,
+  cache included). Nothing of the partial answer survives: the next
+  request (4290) has the same 22 messages as 4289, plus the new user
+  blocks; the cut assistant turn is simply not there.
+  `ProviderAdapter.stream_truncated` recognizes it (`summary.truncated`,
+  with the types of the blocks the stream had started). The other cut
+  stream of the DB is suggestion 4292, closed before `message_start`
+  (`usage: {}`, see the side calls).
+- **The marker** — the NEXT request carries a text block of the CLI's own
+  in its LAST user message, after the tool results and before the new
+  prompt: `[Request interrupted by user]` (Claude was writing: rt 4290,
+  3891) or `[Request interrupted by user for tool use]` (a tool was
+  running: rt 4285). In the tool case the tool's `tool_result` is the
+  rejection — `is_error`, "The user doesn't want to proceed with this tool
+  use. The tool use was rejected…" — and no output of the command reaches
+  the model (whether the command had already done something is not in the
+  payload: `PreToolUse` 4281 came 6 s before the prompt, no
+  `PostToolUse` is recorded). The marker and the prompt are **one user
+  message appended to the existing context**, not a new conversation: same
+  `messages`, same fingerprint, cache read as usual (80.2k on 4285).
+  `AgentRuntime.interruption` recognizes it (`summary.interruption`:
+  `phase` tool / generation, the rejected `tool_use_id`s, the prompt typed
+  after the marker).
+
+Who cut a stream: an old record cannot say — HTTP 200, no stop reason, no
+error is all there is. The proxy now records it (`response.closed_by`):
+`client` when the client went away mid-stream (Claude Code on an
+interruption; Codex too, right after `response.completed`, a complete
+stream), `upstream_error` on a network error from upstream; absent when the
+upstream ended the stream. A call still in progress is never confused with
+a cut one: the proxy records a round trip when its stream ends, so it is
+not in the DB yet. Esc **without** a new prompt: the cut stream is
+recorded, the marker waits for the next prompt, however late — rt 3891
+carries it with "puoi procedere", sent 1 h 48 min after the last recorded
+step (the cut round trip itself is missing there: none was recorded
+between 22:04 and 23:52, cause not established). An Esc during a tool with
+no prompt after it leaves no trace in the traffic: the rejection travels
+with the next prompt, if one comes.
+
+A prompt sent while the stream runs opens the next turn before the stream
+is recorded: the cut round trip keeps the turn it answered (rule 8 of the
+[correlation](/design/correlation.md)).
+
 # Why the generic label survives
 
 Title generation is indistinguishable from a real conversation by its

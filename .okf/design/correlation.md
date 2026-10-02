@@ -159,6 +159,8 @@ rules, in order of strength:
    from the snapshot (`ts_start` is a light column) and a startup
    migration fixes the rows recorded before
    ([schema](/interfaces/sqlite-schema.md), "Overtaken round trips").
+   What the interruption leaves in the payloads is in
+   [service traffic](/design/service-traffic.md), "User interruptions".
 
 # Degradation without hooks
 
