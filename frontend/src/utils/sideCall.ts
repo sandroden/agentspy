@@ -80,7 +80,7 @@ export const SIDE_CALLS: Record<SideCallKind, SideCallInfo> = {
       'You asked this on the side (/btw): a separate call with no tools reads the whole conversation and answers once; the agent goes on as if nothing happened.',
   },
   suggestion: {
-    emoji: '💡',
+    emoji: '🔮',
     badge: 'suggestion',
     noun: 'suggestion',
     nouns: 'suggestions',
@@ -162,7 +162,7 @@ export function countSideCalls(
   return out
 }
 
-/** "💬 1 side question · 💡 2 suggestions" — the non-zero kinds, in fixed order. */
+/** "💬 1 side question · 🔮 2 suggestions" — the non-zero kinds, in fixed order. */
 export function sideCallCountParts(counts: SideCallCounts): { kind: SideCallKind; text: string }[] {
   return SIDE_CALL_KINDS.filter((k) => counts[k] > 0).map((k) => ({
     kind: k,

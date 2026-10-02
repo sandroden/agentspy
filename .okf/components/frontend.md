@@ -225,7 +225,7 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   side in time order (typically the suggestion as the turn ends, then the
   recap minutes later); past the last point the plot reserves room for
   them (`tailRoom`, 14 px each), or they would fall off the edge. A legend
-  row under the chart names the kinds present ("💡 suggestion — Claude
+  row under the chart names the kinds present ("🔮 suggestion — Claude
   Code, on its own"), and the tooltip adds "made by Claude Code on its
   own — nobody asked" and how much came from cache.
   The chart panels render on **dark cards** in both themes (the palette
@@ -285,7 +285,11 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   The **automatic side calls** (suggestion, recap) render as
   `timeline/AutoSideCallRow.vue`, the same branch but **compact, one
   line**: the trigger is a neutral dashed chip "⚙ Claude Code · auto"
-  (nobody typed it), then badge ("💡 suggestion" / "🔁 recap"), time,
+  (nobody typed it), then badge ("🔮 suggestion" / "🔁 recap" — the
+  suggestion is a guess at your next prompt, hence the crystal ball; it
+  used to be 💡, which is the marker of every round trip's mechanical
+  caption, "💡 Runs a shell command", so two different things looked the
+  same), time,
   duration, "read 71.0k (68.4k cached)" and the answer in quotes, cut
   with an ellipsis; the tools column says where the answer goes ("→ to
   your input box, not the context" / "→ shown to you, not the context").
@@ -297,7 +301,7 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   and the DetailPanel holds the explanation; and hiding them behind a
   toggle, like the hooks, would hide their cost, which is the point to
   see. The turn header counts the side calls per kind
-  (`countSideCalls()` / `sideCallCountParts()`: "💡 1 suggestion · 🔁 2
+  (`countSideCalls()` / `sideCallCountParts()`: "🔮 1 suggestion · 🔁 2
   recaps", a rejected attempt not counted), and a side call does not
   stretch the turn's duration (the recap fires ~3 minutes after the
   turn ended; the gap separator shows the pause instead).
@@ -351,7 +355,7 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   neither question nor answer), **tools** (none) and a one-line contrast
   with a sub-agent; the question comes from the event summary, the detail
   row does not carry it.
-  A **suggestion** or a **recap** gets the header "💡 prompt suggestion" /
+  A **suggestion** or a **recap** gets the header "🔮 prompt suggestion" /
   "🔁 recap" with a neutral "⚙ auto" pill, and a dashed box: "made by
   Claude Code on its own — nobody typed it", when it fires, the answer
   (read from the response, the summary snippet is cut), then **in** (the

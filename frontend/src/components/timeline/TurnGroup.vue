@@ -62,7 +62,7 @@ function isMainRoundTrip(row: TimelineRow): boolean {
   return row.rowKind === 'event' && row.event.kind === 'round_trip' && !isSideCall(row.event)
 }
 
-/** "💬 1 side question", "💡 2 suggestions", … — the side calls of the turn. */
+/** "💬 1 side question", "🔮 2 suggestions", … — the side calls of the turn. */
 const sideCallParts = computed(() => sideCallCountParts(props.group.sideCalls))
 
 function sideCallTitle(kind: keyof SideCallCounts): string {

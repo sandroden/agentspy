@@ -76,7 +76,7 @@ describe('counts', () => {
   it('names the non-zero kinds in a fixed order', () => {
     expect(sideCallCountParts({ btw: 1, suggestion: 2, recap: 0 }).map((p) => p.text)).toEqual([
       '💬 1 side question',
-      '💡 2 suggestions',
+      '🔮 2 suggestions',
     ])
     expect(sideCallCountParts({ btw: 0, suggestion: 0, recap: 1 }).map((p) => p.text)).toEqual(['🔁 1 recap'])
     expect(sideCallCountParts({ btw: 0, suggestion: 0, recap: 0 })).toEqual([])
