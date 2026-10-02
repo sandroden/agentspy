@@ -34,6 +34,25 @@ describe('formatDuration', () => {
     expect(formatDuration(65)).toBe('1m 05s')
   })
 
+  it('carries a rounded-up value into the next unit (never "1m 60s")', () => {
+    // separator of session 16d74db4: suggestion → recap, ~3 minutes
+    expect(formatDuration(119.6)).toBe('2m 00s')
+    expect(formatDuration(179.5)).toBe('3m 00s')
+    expect(formatDuration(179.4)).toBe('2m 59s')
+    expect(formatDuration(59.999)).toBe('1m 00s')
+    expect(formatDuration(59.994)).toBe('59.99s')
+    expect(formatDuration(0.9996)).toBe('1.00s')
+    expect(formatDuration(0.9994)).toBe('999ms')
+    expect(formatDuration(60)).toBe('1m 00s')
+  })
+
+  it('switches to hours past 59m 59s, carrying there too', () => {
+    expect(formatDuration(3599.4)).toBe('59m 59s')
+    expect(formatDuration(3599.6)).toBe('1h 00m 00s')
+    expect(formatDuration(3600 + 2 * 60 + 5)).toBe('1h 02m 05s')
+    expect(formatDuration(26 * 3600 + 59 * 60 + 59.7)).toBe('27h 00m 00s')
+  })
+
   it('null → em dash', () => {
     expect(formatDuration(null)).toBe('—')
   })

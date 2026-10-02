@@ -527,7 +527,12 @@ answers off it"; who starts it is told by the trigger and the glyph —
   `Skill` → 🎓, `mcp__*` → 🔌).
 - `utils/command.ts` — recognizes slash-commands / skills in user
   messages (see [skill & commands](/design/skill-recognition.md)).
-- `utils/format.ts`, `composables/useElementSize.ts`.
+- `utils/format.ts` — tokens, clock time and `formatDuration()` (ms →
+  "3.91s" → "13m 49s" → "1h 02m 05s"), which rounds to the unit's
+  resolution before choosing the unit, so a carry moves up a unit: 119.6 s
+  is "2m 00s", never "1m 60s" (seen on a gap separator of session
+  16d74db4).
+- `composables/useElementSize.ts`.
 
 # Codex support
 
