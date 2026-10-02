@@ -3,7 +3,7 @@
 // Tools. The user bubble only appears on the first round trip of a turn
 // (userText prop set); every other row leaves that column empty so the grid
 // stays aligned.
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import { useSpyStore } from '../../stores/spy'
 import { formatDuration, formatTime } from '../../utils/format'
 import { relativizeHint, toolIcon, truncateMiddle } from '../../utils/toolIcon'
@@ -12,7 +12,9 @@ import { mechanicalCaption } from '../../utils/caption'
 import { advisorTooltip } from '../../utils/advisor'
 import { artifactIcon } from '../../utils/artifactMeta'
 import type { EventSummary } from '../../types'
+import { CUT, cutCause, INTERRUPTIONS, isCutRoundTrip, rejectedTools, startedBlocks, whileWorkingText } from '../../utils/interruption'
 import AdvisorPass from './AdvisorPass.vue'
+
 import ContextGauge from './ContextGauge.vue'
 
 const props = defineProps<{
@@ -47,6 +49,19 @@ const trigger = computed(() => {
 })
 
 const selected = computed(() => spy.selectedEventId === props.event.id)
+
+// -- user interruptions (see utils/interruption) --------------------------------
+const interruptions = inject(INTERRUPTIONS, null)
+/** This round trip's stream was cut before the end of the message: no answer. */
+const cut = computed(() => {
+  if (!isCutRoundTrip(props.event)) return null
+  const cause = cutCause(props.event, interruptions?.value ?? new Map())
+  return { cause, info: CUT[cause], started: startedBlocks(props.event.truncated?.blocks ?? []) }
+})
+/** Positions of the tool calls of this response that the user interrupted. */
+const stoppedTools = computed(() => new Set(rejectedTools(interruptions?.value ?? new Map()).get(props.event.id) ?? []))
+/** This request carries the interruption marker: what it appends, and how the prompt came. */
+const resumes = computed(() => interruptions?.value.get(props.event.id) ?? null)
 const isError = computed(() => props.event.status != null && props.event.status !== 200)
 const caption = computed(() => mechanicalCaption(props.event))
 /** The call with which Claude Code summarizes the conversation (auto-compact or
@@ -117,6 +132,8 @@ function openInventory() {
       >
         <div class="bubble-label">{{ trigger.icon }} {{ trigger.label }}</div>
         <p v-if="userText" class="bubble-text bubble-text--clamp" :title="userText">{{ userText }}</p>
+        <!-- the prompt went in with the interruption marker: sent while Claude worked, or after an Esc -->
+        <p v-if="resumes && userText !== undefined" class="bubble-note">{{ whileWorkingText(resumes) }}</p>
         <!-- user attachments (@file / pasted images): inside the blue bubble -->
         <div v-if="userArtifacts.length" class="ctx-attach">
           <button
@@ -136,9 +153,24 @@ function openInventory() {
     </div>
 
     <div class="col col-claude">
+      <!-- after an interruption the request is NOT a new conversation: the same
+           context plus ONE user message — results, the CLI's marker, your prompt -->
+      <div
+        v-if="resumes"
+        class="append-strip"
+        title="Claude Code tells the model about the interruption only now, in this request: one user message appended to the same context — the cache is read as usual"
+      >
+        <span class="append-label">↳ appended to the same context, in one message:</span>
+        <span v-if="resumes.info.phase === 'tool'" class="append-chip append-chip--rejected"
+          >🚫 tool result: “rejected”, no output</span
+        >
+        <span class="append-chip append-chip--marker">✋ {{ resumes.info.marker }}</span>
+        <span v-if="resumes.info.prompt" class="append-chip append-chip--prompt">🧑 your new prompt</span>
+        <span v-if="resumes.cut" class="append-missing">— and nothing of the cut answer</span>
+      </div>
       <div
         class="bubble-claude"
-        :class="{ selected: selected && spy.detailFocus !== 'advisor', error: isError }"
+        :class="{ selected: selected && spy.detailFocus !== 'advisor', error: isError, cut: !!cut }"
         @click="onClick"
       >
         <div class="bubble-meta">
@@ -158,10 +190,17 @@ function openInventory() {
             >🧭 advisor</span
           >
           <span v-if="hasThinking" class="thinking">🧠 thinking</span>
+          <span v-if="cut" class="cut-badge" :title="cut.info.title">{{ cut.info.badge }}</span>
           <span v-if="isError" class="status-badge">status {{ event.status }}</span>
           <ContextGauge :usage="event.usage" :model="event.model" class="ctx" />
         </div>
-        <p v-if="event.snippet" class="bubble-text">{{ event.snippet }}</p>
+        <template v-if="cut">
+          <p v-if="event.snippet && !event.snippet.startsWith('tool_use:')" class="bubble-text bubble-text--partial">
+            “{{ event.snippet }}…”
+          </p>
+          <p class="bubble-text bubble-text--cut">{{ cut.started }} — thrown away, never in the context</p>
+        </template>
+        <p v-else-if="event.snippet" class="bubble-text">{{ event.snippet }}</p>
       </div>
       <!-- the advisor's pass: a model run INSIDE this round trip, so nested under
            its card and never numbered; opens the detail panel on the pass itself -->
@@ -204,12 +243,22 @@ function openInventory() {
         <span class="tool-hint">server tool · input {}</span>
       </div>
       <template v-if="toolBadges.length">
-        <div v-for="(tool, i) in toolBadges" :key="`${tool.name}-${i}`" class="tool-chip" :title="tool.full || undefined">
+        <div
+          v-for="(tool, i) in toolBadges"
+          :key="`${tool.name}-${i}`"
+          class="tool-chip"
+          :class="{ 'tool-chip--stopped': stoppedTools.has(i), 'tool-chip--unrun': !!cut }"
+          :title="tool.full || undefined"
+        >
           <span class="tool-icon">{{ toolIcon(tool.name) }}</span>
           <span class="tool-name">{{ tool.name }}</span>
           <span v-if="tool.hint" class="tool-hint">{{ tool.hint }}</span>
+          <!-- interrupted while it ran: its result is the rejection, its output never reached the model -->
+          <span v-if="stoppedTools.has(i)" class="tool-stopped">✋ interrupted by you — result: “rejected”, no output</span>
+          <span v-else-if="cut" class="tool-stopped">✂ cut while being written — never run</span>
         </div>
       </template>
+      <div v-else-if="cut" class="final-tag final-tag--cut">{{ cut.info.outcome }}</div>
       <div v-else-if="isCompaction" class="final-tag final-tag--compaction">
         🗜️ Summary — replaces the conversation
       </div>
@@ -350,6 +399,80 @@ function openInventory() {
   font-weight: 600;
 }
 
+/* a cut stream: the user's own action, in the "You" blue */
+.cut-badge {
+  color: var(--c-user);
+  background-color: color-mix(in srgb, var(--c-user) 14%, transparent);
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-family: 'Inter', sans-serif;
+  font-weight: 600;
+}
+
+.bubble-claude.cut {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--c-user) 55%, var(--border));
+}
+
+.bubble-text--partial {
+  font-style: italic;
+  color: var(--muted);
+}
+
+.bubble-text--cut {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* the prompt went in with the interruption marker */
+.bubble-note {
+  margin-top: 6px;
+  font: 600 11px system-ui;
+  color: var(--c-user);
+}
+
+/* after an interruption: what this request appends to the same context */
+.append-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+}
+
+.append-label {
+  font: 700 10.5px system-ui;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.append-chip {
+  --c-chip: var(--c-user);
+  color: color-mix(in srgb, var(--c-chip) 65%, var(--text));
+  background-color: color-mix(in srgb, var(--c-chip) 10%, var(--panel-alt));
+  border: 1px solid color-mix(in srgb, var(--c-chip) 32%, var(--border));
+  border-radius: 99px;
+  padding: 2px 9px;
+  font-weight: 600;
+}
+
+.append-chip--marker {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+}
+
+.append-chip--rejected {
+  --c-chip: var(--c-tool);
+}
+
+/* what is NOT sent back */
+.append-missing {
+  font-style: italic;
+  color: var(--muted);
+}
+
 .status-badge {
   color: #fff;
   background-color: var(--danger);
@@ -416,6 +539,32 @@ function openInventory() {
   padding: 4px 10px;
   border-radius: 99px;
   width: fit-content;
+}
+
+.final-tag--cut {
+  color: color-mix(in srgb, var(--c-user) 65%, var(--text));
+  background-color: color-mix(in srgb, var(--c-user) 12%, var(--panel-alt));
+  border: 1px dashed color-mix(in srgb, var(--c-user) 45%, var(--border));
+}
+
+/* a tool call the user interrupted while it ran */
+.tool-chip--stopped {
+  border-style: dashed;
+}
+
+/* one a cut stream never finished writing: it never ran */
+.tool-chip--unrun {
+  border-style: dashed;
+}
+
+.tool-chip--unrun .tool-name {
+  text-decoration: line-through;
+}
+
+.tool-stopped {
+  flex-basis: 100%;
+  font: 600 11px system-ui;
+  color: var(--c-user);
 }
 
 .final-tag--compaction {

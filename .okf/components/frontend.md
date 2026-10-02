@@ -316,6 +316,54 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   test is on "nothing read" — input + cache, null or 0 alike — because
   `api/client.normalizeUsage()` turns the null columns into 0 before the
   components see them.
+  **User interruptions** (Esc, or a prompt sent while Claude works — see
+  [service traffic](/design/service-traffic.md), "User interruptions") are
+  told with the two summary fields the server derives, tied together by
+  `utils/interruption.ts` (`interruptionLinks()`: the request carrying the
+  marker → the main-line round trip before it, the cut stream if any, the
+  rejected tool positions via `tool_use_ids`, the `UserPromptSubmit` that
+  sent the prompt). `TimelineView` computes the links on ALL the session's
+  events and provides them (`INTERRUPTIONS`) to the rows, so a card parked
+  on by the player agrees with the DetailPanel. Everything is in the "You"
+  blue (`--c-user`): it is the user's own action, distinct from the amber
+  × of a failed call and from the side calls' cyan.
+  - the **cut round trip** (`truncated`, main line): dashed card, badge
+    "✋ interrupted by you" — or "✂ stream cut" / "✂ cut by a network
+    error" when no marker confirms it and the proxy recorded no
+    `closed_by` (`cutCause()`) —, "cut after it had started: thinking —
+    thrown away, never in the context" instead of the snippet, a caption
+    of its own, and "✋ Cut off — no answer, no tool" in the tools column:
+    never "Final answer" nor "No tool this time". It stays a step of the
+    turn (it read the context and is paid); since rule 8 of the
+    [correlation](/design/correlation.md) it is the LAST step of the turn
+    it answered, not the first of the next one. In `ContextChart` it is a
+    point of the line (what it read is real) drawn hollow and dashed, with
+    a tooltip line; the chart's legend text says so.
+  - the **interrupted tool** (rejected in the next request): its chip is
+    dashed with "✋ interrupted by you — result: “rejected”, no output";
+    the turn header adds "✋ interrupted".
+  - the **request carrying the marker**: above its card a strip "↳
+    appended to the same context, in one message:" with chips for the
+    rejected tool result, the marker as sent and "your new prompt" (and
+    "— and nothing of the cut answer"), and in the trigger bubble "✋ sent
+    while Claude was working — 6.2 s into the tool" or "✋ sent after an
+    interruption". "While working" is claimed only when the prompt fell
+    inside the cut stream, or less than `WORKING_GAP_S` (60 s, Claude
+    Code's idle notification) after the step whose tool was rejected;
+    rt 3891, sent 1 h 48 min after the last recorded step, reads "after an
+    interruption".
+  - DetailPanel: the cut round trip gets a blue box — in (the whole
+    context, real and paid), out (nothing enters the context), output ("8
+    tokens is the count announced when the stream started… what was billed
+    is not known"), who (`closed_by`, or "not recorded — the marker in the
+    next request says it was you") and a link to the request that tells
+    the model; the marker request lists its last user message block by
+    block from the payload (tool result / rejected / marker / your prompt)
+    under "one user message appended to the same context — not a new
+    conversation", with a link back to the interrupted round trip, or
+    "not among the recorded ones" when the history holds steps the proxy
+    never saw (`previousInterrupted`, rt 3891); the round trip whose tool
+    was rejected gets a short note and a link forward.
   `HookMarker` is the pill
   marker of a hook (visible only with the toggle on): it shows that
   Claude Code gave room for a reaction there (in the future: hooks that

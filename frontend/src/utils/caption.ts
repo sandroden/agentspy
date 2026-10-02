@@ -40,6 +40,9 @@ export function mechanicalCaption(event: EventSummary): string {
   }
   const side = event.kind === 'round_trip' ? sideCallKind(event) : null
   if (side) return SIDE_CALLS[side].caption
+  if (event.kind === 'round_trip' && event.truncated) {
+    return 'The stream was cut before the message ended: what it read is real and paid for, but nothing of its answer enters the context.'
+  }
   if (event.kind === 'round_trip' && event.subkind === 'compaction') {
     return 'Summarizes the whole conversation: the next round trip restarts from this summary, which is why the context drops.'
   }

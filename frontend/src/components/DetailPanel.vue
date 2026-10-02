@@ -26,6 +26,7 @@ import {
   sideCallReadTokens,
   type SideCallCounts,
 } from '../utils/sideCall'
+import { CUT, cutCause, interruptionLinks, isCutRoundTrip, markerAfter, rejectedTools, startedBlocks, whileWorkingText } from '../utils/interruption'
 import Collapsible from './detail/Collapsible.vue'
 import ContentBlock from './detail/ContentBlock.vue'
 import JsonTree from './detail/JsonTree.vue'
@@ -255,6 +256,118 @@ const autoSideCall = computed(() => {
   }
 })
 
+// -- user interruptions (see utils/interruption) --------------------------------
+
+/** The interruptions of this session: all its events, not the player's slice. */
+const sessionInterruptions = computed(() => {
+  const d = detail.value
+  if (!d || d.kind !== 'round_trip') return new Map()
+  return interruptionLinks(spy.events.filter((e) => e.session_id === d.session_id))
+})
+
+/** The list row of this event: the summary fields the detail row does not carry. */
+const listRow = computed(() => spy.events.find((e) => e.id === detail.value?.id) ?? null)
+
+/**
+ * A round trip whose stream was cut while Claude wrote: who cut it, what it
+ * read (real, paid for), what it lost (everything it wrote). null otherwise.
+ */
+const cutRoundTrip = computed(() => {
+  const d = detail.value
+  const row = listRow.value
+  if (!d || !row || !isCutRoundTrip(row)) return null
+  const links = sessionInterruptions.value
+  const cause = cutCause(row, links)
+  const closedBy = row.truncated?.closed_by ?? null
+  const who =
+    closedBy === 'client'
+      ? 'Claude Code closed the stream — the proxy saw the client go away'
+      : closedBy === 'upstream_error'
+        ? 'a network error between the proxy and the API'
+        : cause === 'you'
+          ? 'not recorded (captured before the proxy noted it) — the marker in the next request says it was you'
+          : 'not recorded, and no later request explains it'
+  const partial = responseContent.value
+    .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text as string)
+    .join('\n')
+    .trim()
+  return {
+    cause,
+    info: CUT[cause],
+    who,
+    started: startedBlocks(row.truncated?.blocks ?? []),
+    partial: partial || null,
+    next: markerAfter(row, links),
+    read: d.usage ? sideCallReadTokens(d.usage) : null,
+    output: d.usage?.output_tokens ?? 0,
+  }
+})
+
+/** Positions of this response's tool calls the user interrupted (the next request rejects them). */
+const stoppedHere = computed(() => {
+  const d = detail.value
+  if (!d) return null
+  const idx = rejectedTools(sessionInterruptions.value).get(d.id)
+  if (!idx) return null
+  const link = [...sessionInterruptions.value.values()].find((l) => l.previous?.id === d.id) ?? null
+  return { count: idx.length, next: link?.marker ?? null }
+})
+
+type ResumeBlock = { kind: 'tool_result' | 'rejected' | 'marker' | 'reminder' | 'prompt' | 'other'; text: string }
+
+/**
+ * A request carrying the interruption marker: its last user message, block by
+ * block, read from the payload — the results, the marker, the new prompt, one
+ * message appended to the same context. null otherwise.
+ */
+const resumed = computed(() => {
+  const d = detail.value
+  const link = d ? sessionInterruptions.value.get(d.id) : null
+  if (!d || !link) return null
+  const msgs = messages.value
+  let index = -1
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i]?.role === 'user') {
+      index = i
+      break
+    }
+  }
+  const content = index >= 0 ? msgs[index].content : []
+  const raw: AnyRecord[] = Array.isArray(content) ? content : [{ type: 'text', text: String(content ?? '') }]
+  const blocks: ResumeBlock[] = raw.map((b) => {
+    if (b?.type === 'tool_result') {
+      const c = b.content
+      const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x: AnyRecord) => x?.text ?? '').join(' ') : ''
+      const rejected = link.info.rejected_tool_ids.includes(b.tool_use_id)
+      return { kind: rejected ? 'rejected' : 'tool_result', text: text.replace(/\s+/g, ' ').trim().slice(0, 160) }
+    }
+    const text = typeof b?.text === 'string' ? b.text.trim() : ''
+    if (b?.type !== 'text') return { kind: 'other', text: String(b?.type ?? '?') }
+    if (text.startsWith('[Request interrupted by user')) return { kind: 'marker', text }
+    if (text.startsWith('<system-reminder>')) return { kind: 'reminder', text: 'a <system-reminder> of Claude Code' }
+    return { kind: 'prompt', text: text.slice(0, 300) }
+  })
+  return {
+    link,
+    // "✋ sent while…" → "Sent while…": the box's label already has the hand
+    when: whileWorkingText(link).replace(/^✋ s/, 'S'),
+    index,
+    total: msgs.length,
+    blocks,
+    read: d.usage ? sideCallReadTokens(d.usage) : null,
+  }
+})
+
+const RESUME_LABEL: Record<ResumeBlock['kind'], string> = {
+  tool_result: 'tool result',
+  rejected: 'tool result · rejected',
+  marker: 'marker',
+  reminder: 'reminder',
+  prompt: 'your prompt',
+  other: 'block',
+}
+
 /** Main hook payload fields, excluding those already shown in the header. */
 const hookFields = computed<[string, unknown][]>(() => {
   if (detail.value?.kind !== 'hook') return []
@@ -468,6 +581,8 @@ async function copyJson() {
           <template v-else-if="roundTripPosition">
             <span class="kind-title">round trip</span>
             <span class="rt-pill">#{{ roundTripPosition.index }}/{{ roundTripPosition.total }}</span>
+            <span v-if="cutRoundTrip" class="kind-cut" :title="cutRoundTrip.info.title">{{ cutRoundTrip.info.badge }}</span>
+            <span v-else-if="resumed" class="kind-cut" title="This request tells the model about an interruption">✋ after an interruption</span>
           </template>
           <template v-else>
             <span class="kind-badge" :class="detail.kind">{{ detail.kind }}</span>
@@ -571,6 +686,84 @@ async function copyJson() {
               </p>
             </div>
 
+            <!-- a stream cut while Claude wrote: who cut it, what it read, what it lost -->
+            <div v-if="cutRoundTrip" class="btw-box btw-box--interrupt">
+              <div class="btw-q-label">{{ cutRoundTrip.info.badge }}</div>
+              <p class="btw-q">The stream was closed while Claude was writing — {{ cutRoundTrip.started }}.</p>
+              <p v-if="cutRoundTrip.partial" class="cut-partial">“{{ cutRoundTrip.partial }}…”</p>
+              <dl class="btw-flow">
+                <dt>in</dt>
+                <dd>
+                  <b>the whole context</b>, like any round trip
+                  <template v-if="cutRoundTrip.read"> — {{ cutRoundTrip.read }}</template>: real, and paid for
+                </dd>
+                <dt>out</dt>
+                <dd>
+                  <b>nothing enters the context</b>: the next request re-sends the same messages, without this
+                  partial answer, plus the interruption marker and the new prompt
+                </dd>
+                <dt>output</dt>
+                <dd>
+                  {{ cutRoundTrip.output }} tokens is the count announced when the stream started; the final count
+                  comes with the end of the message, which never arrived — what was billed for the output is not known
+                </dd>
+                <dt>who</dt>
+                <dd>{{ cutRoundTrip.who }}</dd>
+              </dl>
+              <button v-if="cutRoundTrip.next" type="button" class="flow-link" @click="spy.select(cutRoundTrip.next.id)">
+                → the request that tells the model (turn {{ cutRoundTrip.next.turn_index ?? '—' }})
+              </button>
+            </div>
+
+            <!-- the request that carries the marker: one message appended to the same context -->
+            <div v-if="resumed" class="btw-box btw-box--interrupt">
+              <div class="btw-q-label">✋ after an interruption</div>
+              <p class="btw-q">{{ resumed.when }}</p>
+              <p class="auto-when">
+                Claude Code tells the model only now. <code>messages[{{ resumed.index }}]</code>, the last of
+                {{ resumed.total }}, is <b>one user message appended to the same context</b> — not a new
+                conversation<template v-if="resumed.read">: {{ resumed.read }}</template>.
+              </p>
+              <ol class="resume-blocks">
+                <li v-for="(b, i) in resumed.blocks" :key="i" :class="`resume-block resume-block--${b.kind}`">
+                  <span class="resume-kind">{{ RESUME_LABEL[b.kind] }}</span>
+                  <span class="resume-text">{{ b.text }}</span>
+                </li>
+              </ol>
+              <p v-if="resumed.link.info.phase === 'tool'" class="btw-note">
+                A tool was running: its result is Claude Code's rejection, and the command's output never reached the
+                model. Whether the command had already done something is not in the payload.
+              </p>
+              <p v-else class="btw-note">
+                Claude was writing: nothing of the cut answer is here —
+                {{ resumed.link.cut ? 'the messages before this one are the cut request\'s, unchanged' : 'that round trip was not recorded' }}.
+              </p>
+              <button
+                v-if="resumed.link.previous && resumed.link.previousInterrupted"
+                type="button"
+                class="flow-link"
+                @click="spy.select(resumed.link.previous.id)"
+              >
+                ← the interrupted round trip
+              </button>
+              <p v-else-if="resumed.link.previous" class="btw-note">
+                The interrupted round trip is not among the recorded ones: the history holds steps the proxy never saw.
+              </p>
+            </div>
+
+            <!-- this response asked for a tool the user then interrupted -->
+            <div v-if="stoppedHere" class="btw-box btw-box--interrupt">
+              <div class="btw-q-label">✋ interrupted by you while the tool ran</div>
+              <p class="auto-when">
+                {{ stoppedHere.count === 1 ? 'The tool call' : `${stoppedHere.count} tool calls` }} of this response
+                never delivered an output: the next request carries Claude Code's rejection as the result, then the
+                interruption marker and your new prompt.
+              </p>
+              <button v-if="stoppedHere.next" type="button" class="flow-link" @click="spy.select(stoppedHere.next.id)">
+                → the request that tells the model
+              </button>
+            </div>
+
             <table class="kv">
               <tbody>
                 <tr>
@@ -583,7 +776,7 @@ async function copyJson() {
                 </tr>
                 <tr>
                   <td>stop_reason</td>
-                  <td>{{ detail.stop_reason ?? '—' }}</td>
+                  <td>{{ detail.stop_reason ?? (cutRoundTrip ? '— (the stream was cut before it)' : '—') }}</td>
                 </tr>
                 <tr>
                   <td>ttfb</td>
@@ -1001,8 +1194,9 @@ async function copyJson() {
 
 /* -- side question (/btw): the question and its data flow (Summary) -- */
 .btw-box {
-  border: 1.5px dashed color-mix(in srgb, var(--c-btw) 60%, var(--border));
-  background-color: color-mix(in srgb, var(--c-btw) 6%, var(--panel-alt));
+  --c-box: var(--c-btw);
+  border: 1.5px dashed color-mix(in srgb, var(--c-box) 60%, var(--border));
+  background-color: color-mix(in srgb, var(--c-box) 6%, var(--panel-alt));
   border-radius: 8px;
   padding: 0.6rem 0.75rem 0.65rem;
   margin-bottom: 0.8rem;
@@ -1013,7 +1207,106 @@ async function copyJson() {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--c-btw);
+  color: var(--c-box, var(--c-btw));
+}
+
+/* a user interruption: the user's own action, in the "You" blue */
+.btw-box--interrupt {
+  --c-box: var(--c-user);
+}
+
+.kind-cut {
+  font: 600 0.72rem system-ui;
+  color: var(--c-user);
+  background-color: color-mix(in srgb, var(--c-user) 14%, transparent);
+  padding: 0.1rem 0.5rem;
+  border-radius: 99px;
+}
+
+.cut-partial {
+  margin: -0.2rem 0 0.5rem;
+  font-size: 0.82rem;
+  font-style: italic;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.resume-blocks {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0.2rem 0 0.4rem;
+  padding: 0;
+}
+
+.resume-block {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  padding: 0.25rem 0.45rem;
+  border-radius: 6px;
+  background-color: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.resume-kind {
+  font: 700 0.62rem system-ui;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  padding-top: 0.15rem;
+}
+
+.resume-text {
+  color: var(--text);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.resume-block--marker {
+  border-color: color-mix(in srgb, var(--c-user) 55%, var(--border));
+}
+
+.resume-block--marker .resume-text {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  color: var(--c-user);
+}
+
+.resume-block--marker .resume-kind,
+.resume-block--prompt .resume-kind {
+  color: var(--c-user);
+}
+
+.resume-block--rejected {
+  border-color: color-mix(in srgb, var(--c-tool) 55%, var(--border));
+}
+
+.resume-block--rejected .resume-kind {
+  color: color-mix(in srgb, var(--c-tool) 70%, var(--text));
+}
+
+.resume-block--tool_result .resume-text,
+.resume-block--reminder .resume-text {
+  color: var(--muted);
+}
+
+.flow-link {
+  margin-top: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--c-box, var(--c-btw)) 40%, var(--border));
+  background-color: color-mix(in srgb, var(--c-box, var(--c-btw)) 8%, transparent);
+  color: var(--text);
+  border-radius: 99px;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.flow-link:hover {
+  border-color: var(--c-box, var(--c-btw));
 }
 
 .btw-q {
@@ -1038,7 +1331,7 @@ async function copyJson() {
   font: 700 0.62rem system-ui;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: var(--c-btw);
+  color: var(--c-box, var(--c-btw));
   padding-top: 0.15rem;
 }
 

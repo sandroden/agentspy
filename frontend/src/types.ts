@@ -88,6 +88,34 @@ export interface AdvisorCall {
 }
 
 /**
+ * A streamed response that ended before the message did (HTTP 200, no stop
+ * reason, no error): the client closed it — a user interruption — or the
+ * network did. Mirrors ProviderAdapter.stream_truncated() (see utils/interruption).
+ */
+export interface TruncatedStream {
+  /** who closed it, as the proxy recorded it; null = not recorded (older capture). */
+  closed_by: 'client' | 'upstream_error' | null
+  /** types of the content blocks the stream had started ('thinking', 'text', 'tool_use'). */
+  blocks: string[]
+}
+
+/**
+ * The trace of a user interruption a request carries: the CLI's marker in its
+ * last user message, next to the prompt the user sent. Mirrors
+ * AgentRuntime.interruption() (see utils/interruption).
+ */
+export interface InterruptionMarker {
+  /** 'tool': a tool was running; 'generation': Claude was writing. */
+  phase: 'tool' | 'generation'
+  /** the marker as sent, e.g. "[Request interrupted by user for tool use]". */
+  marker: string
+  /** tool calls whose tool_result is the rejection: their output never reached the model. */
+  rejected_tool_ids: string[]
+  /** what the user typed after the marker; null when nothing. */
+  prompt: string | null
+}
+
+/**
  * Lightweight row for event lists (timeline, context-fill): no full
  * payload, loaded lazily with fetchEventDetail/select().
  */
@@ -132,6 +160,12 @@ export interface EventSummary {
   advisor?: AdvisorCall | null
   /** for a side question (subkind 'btw'): the question the user typed. */
   btw_question?: string | null
+  /** for round trips: ids of the tool calls in the response, in the order of `tool_uses`. */
+  tool_use_ids?: string[]
+  /** for round trips: the stream was cut before the end of the message (absent on an EventDetail). */
+  truncated?: TruncatedStream | null
+  /** for round trips: the request carries the CLI's interruption marker (absent on an EventDetail). */
+  interruption?: InterruptionMarker | null
 }
 
 /** Full row (GET /api/events/:id): EventSummary + full payload. */
@@ -221,6 +255,10 @@ export interface StatsItem {
   advisor?: AdvisorCall | null
   /** for a side question (subkind 'btw'): the question the user typed. */
   btw_question?: string | null
+  /** the stream was cut before the end of the message: it read the context, its answer was dropped. */
+  truncated?: TruncatedStream | null
+  /** the request carries the CLI's interruption marker. */
+  interruption?: InterruptionMarker | null
 }
 
 export type WsMessage =

@@ -44,6 +44,7 @@ interface TimelineGroup {
   sideCalls: SideCallCounts
   outputTokens: number
   durationS: number | null
+  interrupted: boolean
 }
 
 const props = defineProps<{
@@ -106,6 +107,14 @@ const firstRoundTripId = computed<number | null>(() => {
         <span class="turn-time">{{ formatTime(group.startTs) }}</span>
         <span class="turn-stats">
           {{ group.roundTrips }} round trips · {{ formatTokens(group.outputTokens) }} out ·
+          <template v-if="group.interrupted">
+            <span
+              class="turn-interrupted"
+              title="You interrupted Claude in this turn (Esc, or a prompt sent while it worked): the work in progress was stopped, and the next request says so to the model"
+              >✋ interrupted</span
+            >
+            ·
+          </template>
           <template v-for="part in sideCallParts" :key="part.kind">
             <span class="turn-btw" :class="`turn-side--${part.kind}`" :title="sideCallTitle(part.kind)">{{
               part.text
@@ -187,6 +196,12 @@ const firstRoundTripId = computed<number | null>(() => {
 
 .turn-btw {
   color: var(--c-btw);
+  font-weight: 600;
+}
+
+/* the user's own action: the "You" blue */
+.turn-interrupted {
+  color: var(--c-user);
   font-weight: 600;
 }
 

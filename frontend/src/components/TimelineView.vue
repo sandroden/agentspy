@@ -4,11 +4,12 @@
 // (already filtered by live/pause/cursor) + spy.sessions (to find child
 // sub-agents) and spy.detailCache (best-effort, to enrich the turn header
 // with the real prompt once it has been loaded by a previous click).
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useSpyStore } from '../stores/spy'
 import type { EventSummary, Session } from '../types'
 import { isInterruptedSideCall, isSideCall, sideCallKind, type SideCallCounts } from '../utils/sideCall'
 import { isFailedRoundTrip } from '../utils/roundTrips'
+import { INTERRUPTIONS, interruptionLinks, isCutRoundTrip, rejectedTools } from '../utils/interruption'
 import Glossary from './timeline/Glossary.vue'
 import SessionSummaryBar from './timeline/SessionSummaryBar.vue'
 import TurnGroup from './timeline/TurnGroup.vue'
@@ -44,9 +45,23 @@ export interface TimelineGroup {
   sideCalls: SideCallCounts
   outputTokens: number
   durationS: number | null
+  /** the user interrupted Claude in this turn: a cut stream, or a tool stopped while it ran */
+  interrupted: boolean
 }
 
 const spy = useSpyStore()
+
+/**
+ * The user interruptions of the session (see utils/interruption): the request
+ * carrying the marker, tied to the round trip it interrupted and to the
+ * prompt. From ALL its events, not the player's slice — the same source as the
+ * detail panel: parked on a cut round trip, the card and the panel must agree
+ * that it was you, although the request that says so comes a step later.
+ */
+const interruptions = computed(() =>
+  interruptionLinks(spy.events.filter((e) => e.session_id === spy.currentSessionId))
+)
+provide(INTERRUPTIONS, interruptions)
 
 const GAP_SECONDS = 30
 
@@ -97,6 +112,7 @@ const groups = computed<TimelineGroup[]>(() => {
   ]
   anchors.sort((a, b) => a.ts - b.ts)
 
+  const stoppedTools = rejectedTools(interruptions.value)
   const byKey = new Map<string, TimelineGroup>()
   const order: string[] = []
   let currentTurn: number | null = null
@@ -126,6 +142,7 @@ const groups = computed<TimelineGroup[]>(() => {
         sideCalls: { btw: 0, suggestion: 0, recap: 0 },
         outputTokens: 0,
         durationS: null,
+        interrupted: false,
       }
       byKey.set(key, g)
       order.push(key)
@@ -196,6 +213,7 @@ const groups = computed<TimelineGroup[]>(() => {
       group.rows.push({ rowKind: 'event', event: e })
       group.roundTrips++
       group.outputTokens += e.usage.output_tokens
+      if (isCutRoundTrip(e) || stoppedTools.has(e.id)) group.interrupted = true
     } else if (e.kind === 'mcp') {
       group.rows.push({ rowKind: 'event', event: e })
     } else if (e.kind === 'hook' && spy.showHooks) {

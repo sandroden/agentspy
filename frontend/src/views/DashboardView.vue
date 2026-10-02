@@ -315,6 +315,11 @@ function scrollToSubagents() {
               and a circle a recap, which Claude Code makes on its own, at every turn end and after every pause,
               re-reading — and paying for, mostly from cache — the whole context.
             </p>
+            <p class="panel-sub">
+              A hollow dashed point on the line is a round trip you interrupted while Claude was writing (Esc, or
+              a prompt sent meanwhile): it read the whole context — real, and paid for — but its answer was cut
+              and thrown away; the next point re-sends the same context plus the interruption marker and your prompt.
+            </p>
           </div>
           <ContextChart
             v-model:show-others="showOthers"

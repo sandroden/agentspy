@@ -171,6 +171,10 @@ interface Point {
   compaction: boolean
   /** the advisor call made inside this round trip: a diamond around the point. */
   advisor: AdvisorCall | null
+  /** the stream was cut while Claude wrote: on the line (what it read is real), hollow. */
+  cut: boolean
+  /** the request carries the interruption marker and the user's new prompt. */
+  resumes: boolean
 }
 
 interface SeriesView {
@@ -217,6 +221,8 @@ const seriesViews = computed<SeriesView[]>(() => {
         failed,
         compaction: isCompactionCall(item),
         advisor: item.advisor ?? null,
+        cut: !failed && !!item.truncated,
+        resumes: !!item.interruption,
       }
     })
     return {
@@ -425,8 +431,11 @@ const tooltip = ref<{
   compaction: boolean
   /** tooltip line of the advisor call, null when there was none. */
   advisor: string | null
+  /** tooltip line of a user interruption (cut stream, or the request after it), null otherwise. */
+  interruption: string | null
 }>({
   show: false, x: 0, y: 0, title: '', turn: null, rt: 0, tokens: 0, failedStatus: null, compaction: false, advisor: null,
+  interruption: null,
 })
 
 function onHover(view: SeriesView, p: Point) {
@@ -441,6 +450,11 @@ function onHover(view: SeriesView, p: Point) {
     failedStatus: p.failed ? p.status : null,
     compaction: p.compaction,
     advisor: p.advisor ? advisorTooltip(p.advisor) : null,
+    interruption: p.cut
+      ? '✋ stream cut while Claude wrote: it read this context, its answer was thrown away'
+      : p.resumes
+        ? '✋ after an interruption: the marker and your prompt, appended to the same context'
+        : null,
   }
 }
 
@@ -563,6 +577,20 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
               @mouseleave="onLeave"
               @click="emit('jump', v.id, p.eventId)"
             />
+            <!-- a stream cut by an interruption: on the line (what it read is real),
+                 hollow and dashed — no answer came out of it -->
+            <circle
+              v-else-if="p.cut"
+              :cx="p.x"
+              :cy="p.y"
+              :r="v.featured ? 4.2 : 3"
+              :stroke="v.color"
+              :opacity="v.opacity"
+              class="point cut-point"
+              @mouseenter="onHover(v, p)"
+              @mouseleave="onLeave"
+              @click="emit('jump', v.id, p.eventId)"
+            />
             <circle
               v-else
               :cx="p.x"
@@ -621,6 +649,7 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
         </template>
         <span v-else>{{ formatTokens(tooltip.tokens) }} tokens in context</span>
         <span v-if="tooltip.advisor" class="tooltip-advisor">{{ tooltip.advisor }}</span>
+        <span v-if="tooltip.interruption" class="tooltip-interruption">{{ tooltip.interruption }}</span>
       </div>
 
       <div
@@ -766,6 +795,17 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
   stroke-width: 3;
 }
 
+/* stream cut by an interruption: hollow, dashed, in the line's colour */
+.cut-point {
+  fill: var(--bg);
+  stroke-width: 1.8;
+  stroke-dasharray: 2.2 1.6;
+}
+
+.cut-point:hover {
+  stroke-width: 2.6;
+}
+
 /* advisor call: a thin outline, never in the way of the point's hover/click */
 .advisor-mark {
   fill: none;
@@ -843,6 +883,10 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
 
 .tooltip-advisor {
   color: var(--c-advisor);
+}
+
+.tooltip-interruption {
+  color: var(--c-user);
 }
 
 .tooltip .tooltip-btw {
