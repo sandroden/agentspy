@@ -11,7 +11,7 @@
  */
 import type { StatsItem } from '../types'
 import { isFailedRoundTrip } from './roundTrips'
-import { isSideQuestion } from './sideQuestion'
+import { isSideCall } from './sideCall'
 
 /** A compaction of the featured session: when it started and how to label it. */
 export interface Compaction {
@@ -41,8 +41,8 @@ export function isCompactionCall(s: Pick<StatsItem, 'subkind'>): boolean {
  * the series (recorded before it was recognized), the last round trip before
  * the hook. A failed round trip cannot be the landing: it has no usage and
  * hangs at the height of the point before it, so the segment towards it is
- * flat. Nor can a side question (/btw): it reads the context, it is not a
- * point of it. null while nothing has landed yet (live session, mid-compaction).
+ * flat. Nor can a side call (/btw, suggestion, recap): it reads the context,
+ * it is not a point of it. null while nothing has landed yet (live session, mid-compaction).
  */
 export function landingRoundTrip(
   stats: Pick<StatsItem, 'ts_start' | 'subkind' | 'status'>[],
@@ -54,7 +54,7 @@ export function landingRoundTrip(
       s.ts_start > ts &&
       !isCompactionCall(s) &&
       !isFailedRoundTrip(s) &&
-      !isSideQuestion(s),
+      !isSideCall(s),
   )
   return idx === -1 ? null : idx
 }

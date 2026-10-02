@@ -14,13 +14,17 @@ import { cacheWriteTiers } from '../utils/cache'
 import { formatDuration, formatTime, formatTokens } from '../utils/format'
 import { messageDelta } from '../utils/messageDelta'
 import { abbreviateModel } from '../utils/model'
+import { isSideQuestion, sideQuestionInput, sideQuestionThread } from '../utils/sideQuestion'
 import {
-  isSideQuestion,
+  countSideCalls,
+  isAutomaticSideCall,
+  isSideCall,
   previousOnMainLine,
-  sideQuestionInput,
-  sideQuestionReadTokens,
-  sideQuestionThread,
-} from '../utils/sideQuestion'
+  SIDE_CALLS,
+  sideCallCountParts,
+  sideCallKind,
+  sideCallReadTokens,
+} from '../utils/sideCall'
 import Collapsible from './detail/Collapsible.vue'
 import ContentBlock from './detail/ContentBlock.vue'
 import JsonTree from './detail/JsonTree.vue'
@@ -192,16 +196,16 @@ const cacheCreationSplit = computed<{ label: string; value: number }[] | null>((
 })
 
 /** Position of this round trip among the round trips of the same turn (n/total), for the header badge.
- *  The main line only, like the timeline: a side question is not a step of the turn. */
+ *  The main line only, like the timeline: a side call is not a step of the turn. */
 const roundTripPosition = computed<{ index: number; total: number } | null>(() => {
   const d = detail.value
-  if (!d || d.kind !== 'round_trip' || d.turn_index == null || isSideQuestion(d)) return null
+  if (!d || d.kind !== 'round_trip' || d.turn_index == null || isSideCall(d)) return null
   const sameTurn = spy.events.filter(
     (e) =>
       e.kind === 'round_trip' &&
       e.session_id === d.session_id &&
       e.turn_index === d.turn_index &&
-      !isSideQuestion(e)
+      !isSideCall(e)
   )
   const idx = sameTurn.findIndex((e) => e.id === d.id)
   if (idx === -1) return null
@@ -222,7 +226,30 @@ const sideQuestion = computed(() => {
     question: sessionEvents.find((e) => e.id === d.id)?.btw_question ?? null,
     place,
     input: sideQuestionInput(place?.earlier ?? 0),
-    read: d.usage ? sideQuestionReadTokens(d.usage) : null,
+    read: d.usage ? sideCallReadTokens(d.usage) : null,
+  }
+})
+
+/**
+ * A side call Claude Code made on its own (suggestion, recap — see
+ * utils/sideCall): what it answered, what it read. null for any other event.
+ * The answer comes from the response itself (the summary snippet is cut).
+ */
+const autoSideCall = computed(() => {
+  const d = detail.value
+  if (!d || d.kind !== 'round_trip' || !isAutomaticSideCall(d)) return null
+  const kind = sideCallKind(d) as 'suggestion' | 'recap'
+  const answer = responseContent.value
+    .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text as string)
+    .join('\n')
+    .trim()
+  return {
+    kind,
+    info: SIDE_CALLS[kind],
+    answer: answer || null,
+    read: d.usage ? sideCallReadTokens(d.usage) : null,
+    failed: d.status != null && d.status >= 400,
   }
 })
 
@@ -266,27 +293,31 @@ const prevLoading = ref(false)
 const prevError = ref(false)
 
 /** Previous round trip of the same session on the main line, by ts_start: a
- *  side question (/btw) in between is skipped (see utils/sideQuestion). */
+ *  side call (/btw, suggestion, recap) in between is skipped (see utils/sideCall). */
 const previousEvent = computed<EventSummary | null>(() => {
   const d = detail.value
   if (!d || d.kind !== 'round_trip') return null
   return previousOnMainLine(spy.events, d)
 })
 
-/** Side questions between the previous main round trip and this one: said out
- *  loud, or the reader would look for the one right above in the timeline. */
-const skippedSideQuestions = computed(() => {
+/** Side calls between the previous main round trip and this one, by kind: said
+ *  out loud, or the reader would look for the one right above in the timeline.
+ *  Every attempt counts here (a rejected one is a request too). */
+const skippedSideCalls = computed(() => {
   const d = detail.value
   const prev = previousEvent.value
-  if (!d || !prev) return 0
-  return spy.events.filter(
+  if (!d || !prev) return null
+  const between = spy.events.filter(
     (e) =>
       e.session_id === d.session_id &&
       e.kind === 'round_trip' &&
-      isSideQuestion(e) &&
+      isSideCall(e) &&
       (e.ts_start ?? 0) > (prev.ts_start ?? 0) &&
       (e.ts_start ?? 0) < (d.ts_start ?? 0)
-  ).length
+  )
+  if (!between.length) return null
+  const parts = sideCallCountParts(countSideCalls(between.map((e) => ({ ...e, status: null }))))
+  return { count: between.length, text: parts.map((p) => p.text).join(' · ') }
 })
 
 /** Fetch the previous round trip's detail; extracted so the Delta tab's retry
@@ -426,6 +457,10 @@ async function copyJson() {
               >#{{ sideQuestion.place.ordinal }}/{{ sideQuestion.place.total }}</span
             >
           </template>
+          <template v-else-if="autoSideCall">
+            <span class="kind-title kind-title--btw">{{ autoSideCall.info.emoji }} {{ autoSideCall.info.title }}</span>
+            <span class="rt-pill rt-pill--auto" title="started by Claude Code on its own, not by you">⚙ auto</span>
+          </template>
           <template v-else-if="roundTripPosition">
             <span class="kind-title">round trip</span>
             <span class="rt-pill">#{{ roundTripPosition.index }}/{{ roundTripPosition.total }}</span>
@@ -493,6 +528,37 @@ async function copyJson() {
               <p class="btw-note">
                 The opposite of a sub-agent, whose input is a task of its own and whose result re-enters the
                 parent's context. Here the input is everything, the output goes nowhere but to you.
+              </p>
+            </div>
+
+            <!-- a side call Claude Code made on its own: who, what it answered, where its data went -->
+            <div v-if="autoSideCall" class="btw-box">
+              <div class="btw-q-label">⚙ made by Claude Code on its own — nobody typed it</div>
+              <p class="auto-when">{{ autoSideCall.info.when }}</p>
+              <template v-if="autoSideCall.answer">
+                <div class="btw-q-label btw-q-label--answer">{{ autoSideCall.info.emoji }} {{ autoSideCall.info.outLabel }}</div>
+                <p class="btw-q">“{{ autoSideCall.answer }}”</p>
+              </template>
+              <p v-else-if="autoSideCall.failed" class="btw-q btw-q--failed">
+                Rejected by the API: Claude Code sends the same request again.
+              </p>
+              <dl class="btw-flow">
+                <dt>in</dt>
+                <dd>
+                  <b>the whole main context</b>, as the main agent had it, plus Claude Code's instruction
+                  <template v-if="autoSideCall.read"> — {{ autoSideCall.read }}</template>
+                </dd>
+                <dt>out</dt>
+                <dd>{{ autoSideCall.info.out }}</dd>
+                <dt>tools</dt>
+                <dd>
+                  the main line's {{ tools.length }}, sent unchanged — the request is the main line's own, which
+                  is what lets it read the context from cache; it answers with text only
+                </dd>
+              </dl>
+              <p class="btw-note">
+                Nobody asked for it: like every automatic call it re-reads the whole context and is paid — mostly
+                at the cache price, but at every {{ autoSideCall.kind === 'suggestion' ? 'turn end' : 'pause' }}.
               </p>
             </div>
 
@@ -723,10 +789,14 @@ async function copyJson() {
               Compared with the main-line round trip it branched from: the added messages are what came
               after it — that round trip's answer, the earlier side questions if any — and the question.
             </p>
-            <p v-else-if="skippedSideQuestions" class="placeholder">
-              {{ skippedSideQuestions }} side question{{ skippedSideQuestions === 1 ? '' : 's' }} (/btw) in
-              between skipped: {{ skippedSideQuestions === 1 ? 'it is' : 'they are' }} not part of the main
-              context.
+            <p v-else-if="autoSideCall" class="placeholder">
+              Compared with the main-line round trip it branched from: the added messages are that round
+              trip's answer and Claude Code's instruction — no earlier {{ autoSideCall.info.noun }}, they do
+              not pile up.
+            </p>
+            <p v-else-if="skippedSideCalls" class="placeholder">
+              Skipped in between ({{ skippedSideCalls.text }}): {{ skippedSideCalls.count === 1 ? 'a side call is' : 'side calls are' }}
+              not part of the main context.
             </p>
             <table class="kv delta">
               <tbody>
@@ -896,6 +966,27 @@ async function copyJson() {
 
 .rt-pill.rt-pill--btw {
   background-color: var(--c-btw);
+}
+
+/* started by Claude Code, not by you: neutral, not the side-call colour */
+.rt-pill.rt-pill--auto {
+  background-color: var(--muted);
+}
+
+.auto-when {
+  margin: 0.15rem 0 0.45rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.btw-q-label--answer {
+  margin-top: 0.1rem;
+}
+
+.btw-q--failed {
+  color: var(--muted);
+  font-style: italic;
+  font-weight: 400;
 }
 
 /* -- side question (/btw): the question and its data flow (Summary) -- */

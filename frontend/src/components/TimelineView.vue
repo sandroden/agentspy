@@ -7,7 +7,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSpyStore } from '../stores/spy'
 import type { EventSummary, Session } from '../types'
-import { isSideQuestion } from '../utils/sideQuestion'
+import { isSideCall, sideCallKind, type SideCallCounts } from '../utils/sideCall'
 import { isFailedRoundTrip } from '../utils/roundTrips'
 import Glossary from './timeline/Glossary.vue'
 import SessionSummaryBar from './timeline/SessionSummaryBar.vue'
@@ -38,9 +38,10 @@ export interface TimelineGroup {
   startTs: number | null
   promptSnippet: string
   rows: TimelineRow[]
-  /** round trips of the main line: a side question (/btw) is not a step of the turn */
+  /** round trips of the main line: a side call (/btw, suggestion, recap) is not a step of the turn */
   roundTrips: number
-  sideQuestions: number
+  /** side calls per kind, a rejected attempt not counted */
+  sideCalls: SideCallCounts
   outputTokens: number
   durationS: number | null
 }
@@ -122,7 +123,7 @@ const groups = computed<TimelineGroup[]>(() => {
         promptSnippet: '',
         rows: [],
         roundTrips: 0,
-        sideQuestions: 0,
+        sideCalls: { btw: 0, suggestion: 0, recap: 0 },
         outputTokens: 0,
         durationS: null,
       }
@@ -141,7 +142,11 @@ const groups = computed<TimelineGroup[]>(() => {
       group.rows.push({ rowKind: 'gap', seconds: anchor.ts - lastEndTs })
     }
 
-    noteTs(group.key, anchor.ts)
+    // a side call is not a step of the turn: the recap, ~3 minutes after the
+    // turn ended, would otherwise stretch its duration by the pause
+    if (!(anchor.anchorKind === 'event' && anchor.event.kind === 'round_trip' && isSideCall(anchor.event))) {
+      noteTs(group.key, anchor.ts)
+    }
 
     if (anchor.anchorKind === 'subagent') {
       const c = anchor.child
@@ -180,11 +185,12 @@ const groups = computed<TimelineGroup[]>(() => {
     // default the timeline hides the Claude Code mechanism and the player
     // skips them (see stores/spy.ts isPlayerStep). They always contribute
     // data regardless (turn grouping above, prompt snippet below).
-    if (e.kind === 'round_trip' && isSideQuestion(e)) {
+    const side = e.kind === 'round_trip' ? sideCallKind(e) : null
+    if (side) {
       // a branch off the turn, not one of its steps: own row, own count
       group.rows.push({ rowKind: 'event', event: e })
-      // a rejected attempt is retried: count the question once
-      if (!isFailedRoundTrip(e)) group.sideQuestions++
+      // a rejected attempt is retried: count the call once
+      if (!isFailedRoundTrip(e)) group.sideCalls[side]++
     } else if (e.kind === 'round_trip') {
       group.rows.push({ rowKind: 'event', event: e })
       group.roundTrips++
@@ -212,7 +218,7 @@ const groups = computed<TimelineGroup[]>(() => {
       // snippet, which is the response ("tool_use: Bash").
       const firstRoundTrip = g.rows.find(
         (r): r is TimelineRow & { rowKind: 'event' } =>
-          r.rowKind === 'event' && r.event.kind === 'round_trip' && !isSideQuestion(r.event)
+          r.rowKind === 'event' && r.event.kind === 'round_trip' && !isSideCall(r.event)
       )
       if (firstRoundTrip) g.promptSnippet = firstRoundTrip.event.input_snippet
     }

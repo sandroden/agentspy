@@ -15,7 +15,7 @@ import { comparableRecent } from '../utils/recentSessions'
 import { compactLabel, type Compaction } from '../utils/compaction'
 import MetricCards from '../components/MetricCards.vue'
 import SessionHeader from '../components/SessionHeader.vue'
-import { mainLine } from '../utils/sideQuestion'
+import { mainLine } from '../utils/sideCall'
 import ContextChart from '../components/dashboard/ContextChart.vue'
 import CompositionChart from '../components/dashboard/CompositionChart.vue'
 import CumulativeChart from '../components/dashboard/CumulativeChart.vue'
@@ -149,8 +149,9 @@ const featuredStats = computed(() =>
   featuredId.value ? (spy.statsBySession[featuredId.value] ?? []) : [],
 )
 
-/** What the context is made of: the main line's round trips. A side question
- *  (/btw) reads that context but is not part of it (see utils/sideQuestion). */
+/** What the context is made of: the main line's round trips. A side call
+ *  (/btw, suggestion, recap) reads that context but is not part of it (see
+ *  utils/sideCall). */
 const featuredMainStats = computed(() => mainLine(featuredStats.value))
 
 // -- featured session's events: user prompt (hook UserPromptSubmit) ------------
@@ -308,9 +309,11 @@ function scrollToSubagents() {
               so the point stays where it is.
             </p>
             <p class="panel-sub">
-              A hollow cyan square on a dashed branch is a side question you asked with /btw: it read the
-              whole context (plus your earlier side questions), but its answer never entered it — so it hangs
-              off the line instead of being a point of it.
+              A hollow cyan mark on a dashed branch is a side call: it read the whole context, but its answer
+              never entered it — so it hangs off the line instead of being a point of it. A square is a side
+              question you asked with /btw (it also reads your earlier ones); a diamond is a prompt suggestion
+              and a circle a recap, which Claude Code makes on its own, at every turn end and after every pause,
+              re-reading — and paying for, mostly from cache — the whole context.
             </p>
           </div>
           <ContextChart

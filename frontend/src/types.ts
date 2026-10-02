@@ -97,8 +97,9 @@ export interface EventSummary {
   /**
    * hook_event_name for kind='hook', "<server>:<method>" for kind='mcp'; for a
    * round trip null, 'compaction' for the call that summarizes the
-   * conversation (see utils/compaction), or 'btw' for a side question the
-   * user asked while the agent worked (see utils/sideQuestion).
+   * conversation (see utils/compaction), or a side call (see utils/sideCall):
+   * 'btw' for a side question the user asked while the agent worked,
+   * 'suggestion' / 'recap' for the ones Claude Code makes on its own.
    */
   subkind: string | null
   session_id: string | null
@@ -194,7 +195,7 @@ export interface EventDetail extends EventSummary {
 export interface StatsItem {
   event_id: number
   /** null, 'compaction' for the call that summarizes the conversation, or
-   *  'btw' for a side question — not a point of the main line. */
+   *  'btw' / 'suggestion' / 'recap' for a side call — not a point of the main line. */
   subkind?: string | null
   turn_index: number | null
   ts_start: number | null

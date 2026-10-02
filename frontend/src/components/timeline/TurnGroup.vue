@@ -9,9 +9,17 @@ import type { EventSummary } from '../../types'
 import HookMarker from './HookMarker.vue'
 import McpCard from './McpCard.vue'
 import RoundTripRow from './RoundTripRow.vue'
+import AutoSideCallRow from './AutoSideCallRow.vue'
 import SideQuestionRow from './SideQuestionRow.vue'
 import SubagentBlock from './SubagentBlock.vue'
 import { isSideQuestion } from '../../utils/sideQuestion'
+import {
+  isAutomaticSideCall,
+  isSideCall,
+  SIDE_CALLS,
+  sideCallCountParts,
+  type SideCallCounts,
+} from '../../utils/sideCall'
 
 interface SubagentRowData {
   agentId: string
@@ -33,7 +41,7 @@ interface TimelineGroup {
   promptSnippet: string
   rows: TimelineRow[]
   roundTrips: number
-  sideQuestions: number
+  sideCalls: SideCallCounts
   outputTokens: number
   durationS: number | null
 }
@@ -49,9 +57,18 @@ function rowKey(row: TimelineRow, index: number): string {
   return `gap-${props.group.key}-${index}`
 }
 
-/** A round trip of the main line (a side question is a branch off it). */
+/** A round trip of the main line (a side call is a branch off it). */
 function isMainRoundTrip(row: TimelineRow): boolean {
-  return row.rowKind === 'event' && row.event.kind === 'round_trip' && !isSideQuestion(row.event)
+  return row.rowKind === 'event' && row.event.kind === 'round_trip' && !isSideCall(row.event)
+}
+
+/** "💬 1 side question", "💡 2 suggestions", … — the side calls of the turn. */
+const sideCallParts = computed(() => sideCallCountParts(props.group.sideCalls))
+
+function sideCallTitle(kind: keyof SideCallCounts): string {
+  const info = SIDE_CALLS[kind]
+  const who = info.startedBy === 'user' ? 'asked by you' : 'made by Claude Code on its own'
+  return `${info.nouns} (${who}) during this turn: they read the whole context, are not counted among its round trips and their answer never enters the context`
 }
 
 /** Sequential round-trip number (n/total) for the main line's round trips only. */
@@ -89,10 +106,10 @@ const firstRoundTripId = computed<number | null>(() => {
         <span class="turn-time">{{ formatTime(group.startTs) }}</span>
         <span class="turn-stats">
           {{ group.roundTrips }} round trips · {{ formatTokens(group.outputTokens) }} out ·
-          <template v-if="group.sideQuestions">
-            <span class="turn-btw" title="side questions (/btw) asked during this turn: not counted among its round trips"
-              >💬 {{ group.sideQuestions }} side question{{ group.sideQuestions === 1 ? '' : 's' }}</span
-            >
+          <template v-for="part in sideCallParts" :key="part.kind">
+            <span class="turn-btw" :class="`turn-side--${part.kind}`" :title="sideCallTitle(part.kind)">{{
+              part.text
+            }}</span>
             ·
           </template>
           {{ formatDuration(group.durationS) }}
@@ -112,6 +129,10 @@ const firstRoundTripId = computed<number | null>(() => {
         <SubagentBlock v-else-if="row.rowKind === 'subagent'" :data="row.data" />
         <HookMarker v-else-if="row.rowKind === 'hook'" :event="row.event" />
         <SideQuestionRow v-else-if="row.event.kind === 'round_trip' && isSideQuestion(row.event)" :event="row.event" />
+        <AutoSideCallRow
+          v-else-if="row.event.kind === 'round_trip' && isAutomaticSideCall(row.event)"
+          :event="row.event"
+        />
         <RoundTripRow
           v-else-if="row.event.kind === 'round_trip'"
           :event="row.event"

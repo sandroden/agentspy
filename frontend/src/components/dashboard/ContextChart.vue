@@ -24,11 +24,13 @@
  * diamond AROUND its point: the point keeps its height, because the advisor's
  * tokens are billed but are not context occupancy.
  *
- * A side question (/btw, see utils/sideQuestion) is NOT a point of the line: it
- * reads the main context but its answer never enters it. It is drawn as a
- * hollow cyan mark at the height of what it read, on a dashed branch that
- * leaves the line after the round trip it followed and never comes back; the X
- * axis and the round-trip numbers are the main line's only.
+ * A side call (see utils/sideCall) is NOT a point of the line: it reads the
+ * main context but its answer never enters it. It is drawn as a hollow cyan
+ * mark at the height of what it read, on a dashed branch that leaves the line
+ * after the round trip it followed and never comes back; the X axis and the
+ * round-trip numbers are the main line's only. The glyph says which one: a
+ * square for the side question you asked (/btw), a diamond for the prompt
+ * suggestion and a circle for the recap, the two Claude Code makes on its own.
  */
 import { computed, ref } from 'vue'
 import type { AdvisorCall, Session, StatsItem } from '../../types'
@@ -43,14 +45,14 @@ import {
   type Compaction,
 } from '../../utils/compaction'
 import { advisorTooltip } from '../../utils/advisor'
+import { sideQuestionInput, sideQuestionLabel, sideQuestionThread } from '../../utils/sideQuestion'
 import {
   branchIndex,
-  isSideQuestion,
   mainLine,
-  sideQuestionInput,
-  sideQuestionLabel,
-  sideQuestionThread,
-} from '../../utils/sideQuestion'
+  SIDE_CALLS,
+  sideCallKind,
+  type SideCallKind,
+} from '../../utils/sideCall'
 
 interface Series {
   session: Session
@@ -108,7 +110,7 @@ const hasOthers = computed(() =>
   props.series.some((s) => !s.featured && !s.subagent && s.session.round_trips > 0)
 )
 
-/** The main line of a series: the side questions are drawn apart. */
+/** The main line of a series: the side calls are drawn apart. */
 function mainOf(s: Series): StatsItem[] {
   return mainLine(s.stats)
 }
@@ -117,7 +119,7 @@ const maxIndex = computed(() =>
   Math.max(0, ...shownSeries.value.map((s) => mainOf(s).length - 1))
 )
 
-// side questions included: their mark must stay inside the plot
+// side calls included: their mark must stay inside the plot
 const maxReal = computed(() =>
   Math.max(1, ...shownSeries.value.flatMap((s) => s.stats.map(contextTokens)))
 )
@@ -128,8 +130,23 @@ const yMax = computed(() =>
   showLimit.value ? Math.max(maxReal.value, CONTEXT_LIMIT.value ?? 0) : maxReal.value
 )
 
+/** Room, in px, right of the last main point for the side calls that branch
+ * off it (the suggestion and recaps after the session's last turn): they hang
+ * between points, and past the last one there is none. */
+const SIDE_STEP = 14
+const tailRoom = computed(() => {
+  const featured = shownSeries.value.find((s) => s.featured)
+  if (!featured) return 0
+  const main = mainOf(featured)
+  const last = main.length ? main[main.length - 1].ts_start : null
+  const n = featured.stats.filter(
+    (s) => sideCallKind(s) !== null && !isFailedRoundTrip(s) && branchIndex(main, s.ts_start) === main.length - 1 && last != null,
+  ).length
+  return n ? 4 + n * SIDE_STEP : 0
+})
+
 function xFor(i: number): number {
-  const innerW = width.value - margin.left - margin.right
+  const innerW = width.value - margin.left - margin.right - tailRoom.value
   if (maxIndex.value === 0) return margin.left + innerW / 2
   return margin.left + (i / maxIndex.value) * innerW
 }
@@ -279,29 +296,36 @@ const compactMarkers = computed(() => {
 })
 
 /**
- * Side questions of the featured session: a branch from the round trip they
- * followed (the line's point) to a mark halfway to the next one, at the height
- * of what they read. Failed attempts carry no usage and are left out: the
- * answered retry is the one that read the context.
+ * Side calls of the featured session: a branch from the round trip they
+ * followed (the line's point) to a mark between it and the next one, at the
+ * height of what they read. Several off the same round trip (a suggestion as
+ * the turn ends, the recap minutes later) share that gap side by side, in time
+ * order. Failed attempts carry no usage and are left out: the answered retry is
+ * the one that read the context.
  */
-interface BtwMark {
+interface SideMark {
   eventId: number
   sessionId: string
+  kind: SideCallKind
   /** the branch: from the main line's point to the mark */
   path: string
   x: number
   y: number
   tokens: number
+  cacheRead: number
   turn: number | null
+  /** "side question #2", "suggestion", "recap" */
   label: string
+  /** the /btw question, '' for the others */
   question: string
+  /** what it read, in words */
   input: string
 }
 
-/** Minimum vertical gap, in px, between a side question's mark and the line. */
+/** Minimum vertical gap, in px, between a side call's mark and the line. */
 const BTW_MIN_DROP = 16
 
-const btwMarks = computed<BtwMark[]>(() => {
+const sideMarks = computed<SideMark[]>(() => {
   const featured = shownSeries.value.find((s) => s.featured)
   if (!featured) return []
   const view = seriesViews.value.find((v) => v.featured)
@@ -310,42 +334,69 @@ const btwMarks = computed<BtwMark[]>(() => {
   const thread = sideQuestionThread(
     featured.stats.map((s) => ({ id: s.event_id, kind: 'round_trip' as const, subkind: s.subkind ?? null, status: s.status, ts_start: s.ts_start })),
   )
-  return featured.stats
-    .filter((s) => isSideQuestion(s) && !isFailedRoundTrip(s))
-    .map((s) => {
-      const i = branchIndex(main, s.ts_start)
-      const from = i >= 0 ? view.points[i] : null
-      const x =
-        i < 0 ? xFor(0) - 8 : i < maxIndex.value ? (xFor(i) + xFor(i + 1)) / 2 : xFor(i) + 12
-      const tokens = contextTokens(s)
-      const fromY = from?.y ?? yFor(tokens)
-      // it reads about as much as the main context holds, so at its true height
-      // the mark would sit ON the line and read as one of its points: when the
-      // two are that close it hangs a little below, the tooltip has the number
-      const trueY = yFor(tokens)
-      const y = Math.abs(trueY - fromY) < BTW_MIN_DROP ? fromY + BTW_MIN_DROP : trueY
-      const fromX = from?.x ?? x
-      const place = thread.get(s.event_id)
-      return {
-        eventId: s.event_id,
-        sessionId: featured.session.id,
-        path: `M${fromX},${fromY} C${fromX + (x - fromX) * 0.6},${fromY} ${x},${y} ${x},${y}`,
-        x,
-        y,
-        tokens,
-        turn: s.turn_index,
-        label: sideQuestionLabel(place),
-        question: s.btw_question ?? '',
-        input: sideQuestionInput(place?.earlier ?? 0),
-      }
-    })
+  const calls = featured.stats
+    .filter((s) => sideCallKind(s) !== null && !isFailedRoundTrip(s))
+    .map((s) => ({ s, kind: sideCallKind(s) as SideCallKind, i: branchIndex(main, s.ts_start) }))
+  // how many share each gap, and the rank of each one in it (time order)
+  const perGap = new Map<number, number>()
+  const rank = calls.map((c) => {
+    const k = perGap.get(c.i) ?? 0
+    perGap.set(c.i, k + 1)
+    return k
+  })
+  return calls.map(({ s, kind, i }, n) => {
+    const from = i >= 0 ? view.points[i] : null
+    const shared = perGap.get(i) ?? 1
+    const k = rank[n]
+    let x: number
+    if (i < 0) x = xFor(0) - 8 - (shared - 1 - k) * 10
+    else if (i < maxIndex.value) x = xFor(i) + ((xFor(i + 1) - xFor(i)) * (k + 1)) / (shared + 1)
+    else x = xFor(i) + 10 + k * SIDE_STEP
+    const tokens = contextTokens(s)
+    const fromY = from?.y ?? yFor(tokens)
+    // it reads about as much as the main context holds, so at its true height
+    // the mark would sit ON the line and read as one of its points: when the
+    // two are that close it hangs a little below, the tooltip has the number
+    const trueY = yFor(tokens)
+    const y = Math.abs(trueY - fromY) < BTW_MIN_DROP ? fromY + BTW_MIN_DROP : trueY
+    const fromX = from?.x ?? x
+    const place = kind === 'btw' ? thread.get(s.event_id) : undefined
+    return {
+      eventId: s.event_id,
+      sessionId: featured.session.id,
+      kind,
+      path: `M${fromX},${fromY} C${fromX + (x - fromX) * 0.6},${fromY} ${x},${y} ${x},${y}`,
+      x,
+      y,
+      tokens,
+      cacheRead: s.cache_read_tokens ?? 0,
+      turn: s.turn_index,
+      label: kind === 'btw' ? sideQuestionLabel(place) : SIDE_CALLS[kind].noun,
+      question: kind === 'btw' ? (s.btw_question ?? '') : '',
+      input: kind === 'btw' ? sideQuestionInput(place?.earlier ?? 0) : 'the main context',
+    }
+  })
 })
 
-const btwTooltip = ref<{ show: boolean; mark: BtwMark | null }>({ show: false, mark: null })
+const sideTooltip = ref<{ show: boolean; mark: SideMark | null }>({ show: false, mark: null })
+
+/** Kinds present on the chart, for the legend under it. */
+const sideKindsShown = computed(() => {
+  const kinds = new Set(sideMarks.value.map((m) => m.kind))
+  return (['btw', 'suggestion', 'recap'] as const).filter((k) => kinds.has(k))
+})
 
 /** The question, cut for a one-line tooltip. */
 function shortQuestion(q: string): string {
   return q.length > 60 ? `${q.slice(0, 59)}…` : q
+}
+
+/** SVG path of the hollow glyph of a side call, centred on (x, y). */
+function sideGlyph(kind: SideCallKind, x: number, y: number): string {
+  if (kind === 'suggestion') return `M${x},${y - 6} L${x + 6},${y} L${x},${y + 6} L${x - 6},${y} Z`
+  if (kind === 'recap') return `M${x - 5},${y} a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 Z`
+  // btw: a rounded square
+  return `M${x - 2},${y - 4.5} h4 a2.5,2.5 0 0 1 2.5,2.5 v4 a2.5,2.5 0 0 1 -2.5,2.5 h-4 a2.5,2.5 0 0 1 -2.5,-2.5 v-4 a2.5,2.5 0 0 1 2.5,-2.5 Z`
 }
 
 const yTicks = computed(() => {
@@ -471,18 +522,15 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
           />
         </template>
 
-        <!-- side questions (/btw): a dashed branch off the line, never back into it -->
-        <g v-for="b in btwMarks" :key="'btw' + b.eventId" class="btw-mark">
+        <!-- side calls (/btw, suggestion, recap): a dashed branch off the line, never back into it -->
+        <g v-for="b in sideMarks" :key="'side' + b.eventId" class="btw-mark" :class="`side-mark--${b.kind}`">
           <path :d="b.path" class="btw-branch" />
-          <rect
-            :x="b.x - 4.5"
-            :y="b.y - 4.5"
-            width="9"
-            height="9"
-            rx="2.5"
+          <path
+            :d="sideGlyph(b.kind, b.x, b.y)"
             class="point btw-point"
-            @mouseenter="btwTooltip = { show: true, mark: b }"
-            @mouseleave="btwTooltip = { show: false, mark: null }"
+            :data-side-kind="b.kind"
+            @mouseenter="sideTooltip = { show: true, mark: b }"
+            @mouseleave="sideTooltip = { show: false, mark: null }"
             @click="emit('jump', b.sessionId, b.eventId)"
           />
         </g>
@@ -546,6 +594,16 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
         </span>
       </div>
 
+      <!-- which side call each glyph is: off the line, read the whole context -->
+      <div v-if="sideKindsShown.length" class="legend legend--side">
+        <span v-for="k in sideKindsShown" :key="'lgs' + k" class="legend-item" :data-side-legend="k">
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+            <path :d="sideGlyph(k, 7, 7)" class="btw-point" />
+          </svg>
+          {{ SIDE_CALLS[k].emoji }} {{ k === 'btw' ? 'side question (/btw) — you asked' : `${SIDE_CALLS[k].noun} — Claude Code, on its own` }}
+        </span>
+      </div>
+
       <div
         v-if="tooltip.show"
         class="tooltip"
@@ -565,13 +623,22 @@ const hasData = computed(() => shownSeries.value.some((s) => s.stats.length > 0)
       </div>
 
       <div
-        v-if="btwTooltip.show && btwTooltip.mark"
+        v-if="sideTooltip.show && sideTooltip.mark"
         class="tooltip"
-        :style="{ left: btwTooltip.mark.x + 'px', top: btwTooltip.mark.y + 'px' }"
+        :style="{ left: sideTooltip.mark.x + 'px', top: sideTooltip.mark.y + 'px' }"
       >
-        <strong class="tooltip-btw">💬 {{ btwTooltip.mark.label }} (/btw) · turn {{ btwTooltip.mark.turn ?? '—' }}</strong>
-        <span v-if="btwTooltip.mark.question">“{{ shortQuestion(btwTooltip.mark.question) }}”</span>
-        <span>read {{ btwTooltip.mark.input }}: {{ formatTokens(btwTooltip.mark.tokens) }} tokens</span>
+        <strong class="tooltip-btw"
+          >{{ SIDE_CALLS[sideTooltip.mark.kind].emoji }} {{ sideTooltip.mark.label
+          }}{{ sideTooltip.mark.kind === 'btw' ? ' (/btw)' : '' }} · turn {{ sideTooltip.mark.turn ?? '—' }}</strong
+        >
+        <span v-if="sideTooltip.mark.kind !== 'btw'">made by Claude Code on its own — nobody asked</span>
+        <span v-if="sideTooltip.mark.question">“{{ shortQuestion(sideTooltip.mark.question) }}”</span>
+        <span
+          >read {{ sideTooltip.mark.input }}: {{ formatTokens(sideTooltip.mark.tokens) }} tokens<template
+            v-if="sideTooltip.mark.cacheRead"
+          >, {{ formatTokens(sideTooltip.mark.cacheRead) }} from cache</template
+          ></span
+        >
         <span class="tooltip-btw">its answer is not added to the context</span>
       </div>
     </template>

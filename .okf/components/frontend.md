@@ -216,6 +216,18 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   question its round-trip numbers run one ahead of the other two charts
   (known limit). `peakContext()` leaves them out, `totalConsumed()` keeps
   them.
+  The **prompt suggestion** and the **recap** (`subkind` `suggestion` /
+  `recap`, the side calls Claude Code makes on its own, see
+  `utils/sideCall.ts`) get the same treatment — out of the series, on a
+  dashed cyan branch — with their own hollow glyph: a **diamond** for the
+  suggestion, a **circle** for the recap (the `/btw` keeps the square,
+  `sideGlyph()`). Several off the same round trip share the gap side by
+  side in time order (typically the suggestion as the turn ends, then the
+  recap minutes later); past the last point the plot reserves room for
+  them (`tailRoom`, 14 px each), or they would fall off the edge. A legend
+  row under the chart names the kinds present ("💡 suggestion — Claude
+  Code, on its own"), and the tooltip adds "made by Claude Code on its
+  own — nobody asked" and how much came from cache.
   The chart panels render on **dark cards** in both themes (the palette
   tokens are redefined on the container, so the SVG internals — grid,
   ticks, text, legends — adapt). Clicking a point on a chart **takes you
@@ -270,6 +282,25 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   count them in the turn's "N round trips" nor in its output, adds "💬 N
   side question(s)" to the turn header (answered ones), and never gives
   them the turn's prompt bubble; `TurnGroup` numbers the main line only.
+  The **automatic side calls** (suggestion, recap) render as
+  `timeline/AutoSideCallRow.vue`, the same branch but **compact, one
+  line**: the trigger is a neutral dashed chip "⚙ Claude Code · auto"
+  (nobody typed it), then badge ("💡 suggestion" / "🔁 recap"), time,
+  duration, "read 71.0k (68.4k cached)" and the answer in quotes, cut
+  with an ellipsis; the tools column says where the answer goes ("→ to
+  your input box, not the context" / "→ shown to you, not the context").
+  Why compact and why no toggle: they come at every turn end (suggestion)
+  and after every pause (recap), so a full card each would double the
+  timeline with an explanation that never changes — the line keeps what
+  changes (what it read, the cache share, the answer: a 2.1.219
+  suggestion shows "0 cached", its rewritten history missed the cache)
+  and the DetailPanel holds the explanation; and hiding them behind a
+  toggle, like the hooks, would hide their cost, which is the point to
+  see. The turn header counts the side calls per kind
+  (`countSideCalls()` / `sideCallCountParts()`: "💡 1 suggestion · 🔁 2
+  recaps", a rejected attempt not counted), and a side call does not
+  stretch the turn's duration (the recap fires ~3 minutes after the
+  turn ended; the gap separator shows the pause instead).
   `HookMarker` is the pill
   marker of a hook (visible only with the toggle on): it shows that
   Claude Code gave room for a reaction there (in the future: hooks that
@@ -309,6 +340,18 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   neither question nor answer), **tools** (none) and a one-line contrast
   with a sub-agent; the question comes from the event summary, the detail
   row does not carry it.
+  A **suggestion** or a **recap** gets the header "💡 prompt suggestion" /
+  "🔁 recap" with a neutral "⚙ auto" pill, and a dashed box: "made by
+  Claude Code on its own — nobody typed it", when it fires, the answer
+  (read from the response, the summary snippet is cut), then **in** (the
+  whole main context plus Claude Code's instruction, with the cache
+  share), **out** (suggestion: offered as your next prompt, enters only if
+  you send it, as your own prompt; recap: shown to you, no later request
+  carries it — both measured), **tools** (the main line's, sent unchanged:
+  the request is the main line's own, which is what keeps it in cache;
+  text-only answer) and the one-line lesson: nobody asked, it re-reads the
+  whole context and is paid, mostly at cache price, at every turn end or
+  pause.
   sub-components `ContentBlock`, `MessageBlock`, `JsonTree`,
   `SystemReminderText` (expanded/compact view of the `<system-reminder>`
   blocks **and of the skill invocations via slash-command**, persisted —
@@ -367,8 +410,9 @@ The identity colors are CSS tokens in `App.vue`, redefined for the light
 and dark themes: `--c-user` blue, `--c-tool` amber, `--c-llm` **green**
 for the Claude/LLM bubble in the timeline, `--accent` for
 selection/links, `--c-advisor` pink for the advisor, `--c-btw` cyan for the
-side questions (`#0e7490` light, `#22d3ee` dark and on the dashboard's dark
-cards).
+side calls — `/btw`, suggestion, recap: one colour for "reads the context,
+answers off it"; who starts it is told by the trigger and the glyph —
+(`#0e7490` light, `#22d3ee` dark and on the dashboard's dark cards).
 
 # Utilities
 
@@ -404,15 +448,17 @@ cards).
   earlier message(s) differ…": the prompt cache is invalidated from there)
   next to the added tail; a shorter history (compaction, side call) or a
   partial context gives no delta. The request it compares against is
-  `previousOnMainLine()` (`utils/sideQuestion.ts`): the latest earlier
-  round trip of the session that is not a side question. In time order
+  `previousOnMainLine()` (`utils/sideCall.ts`): the latest earlier
+  round trip of the session that is not a side call. In time order
   the previous call could be a `/btw`, whose request is the main history
   plus the thread and the question: against it the next main round trip
   "lost" them and read as a rewrite (measured: rt 4208 against the side
-  question 4205). The Delta tab says how many side questions it skipped;
-  a side question itself is compared with the main round trip it branched
+  question 4205); the same for a suggestion or a recap and their
+  instruction. The Delta tab says which side calls it skipped, per kind;
+  a side call itself is compared with the main round trip it branched
   from, so its added messages are that round trip's answer, the earlier
-  side questions and the question. Compaction calls and failed attempts
+  side questions (a `/btw` only: suggestions and recaps do not pile up)
+  and the question or instruction. Compaction calls and failed attempts
   stay in: they are requests of the main line (the advisor is not a
   request at all).
 - `utils/compaction.ts` — `compactLabel()` / `isCompactionCall()` /
@@ -420,14 +466,22 @@ cards).
   compaction marker from the PreCompact `trigger`, which round trip is the
   compaction call, the round trip the context lands on, and the call to
   fall back on when nothing landed (unit-tested).
-- `utils/sideQuestion.ts` — `isSideQuestion()` / `mainLine()` /
-  `sideQuestionThread()` / `sideQuestionLabel()` / `sideQuestionInput()` /
-  `sideQuestionReadTokens()` / `branchIndex()` / `SIDE_QUESTION_CAPTION`:
-  which round trips are side questions, the main line without them, the
-  thread of a session (number, earlier answered ones, total, failed), the
-  words of the in-flow and the round trip a chart branch leaves from
-  (unit-tested). `compaction.ts` never lands a compaction on a side
-  question; `caption.ts` gives it its own caption.
+- `utils/sideCall.ts` — `sideCallKind()` / `isSideCall()` /
+  `isAutomaticSideCall()` / `SIDE_CALLS` / `mainLine()` /
+  `countSideCalls()` / `sideCallCountParts()` / `sideCallReadTokens()` /
+  `branchIndex()` / `previousOnMainLine()`: the family of the calls that
+  read the whole main context and answer outside it (`btw`, `suggestion`,
+  `recap`), who starts each one and the words the UI may say about it
+  (only claims measured on the payloads: "never" added to the context in
+  every `out`), the main line without them, the per-kind counts, the
+  round trip a chart branch leaves from and the Delta's previous request
+  (unit-tested). `compaction.ts` never lands a compaction on a side call;
+  `caption.ts` gives each kind its own caption.
+- `utils/sideQuestion.ts` — `isSideQuestion()` / `sideQuestionThread()` /
+  `sideQuestionLabel()` / `sideQuestionInput()` / `SIDE_QUESTION_CAPTION`:
+  what is the `/btw`'s alone — the thread of a session (number, earlier
+  answered ones, total, failed; suggestions and recaps are not in it) and
+  the words of its in-flow (unit-tested).
 - `utils/advisor.ts` — `hasAdvisor()` / `advisorTooltip()` /
   `ADVISOR_CAPTION` / `usageIterations()` / `advisorPassTokens()` /
   `advisorResult()` / `splitAdvisorResponse()`: the texts of an advisor

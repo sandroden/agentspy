@@ -9,20 +9,16 @@
  * the next); the OUTPUT stays in that thread and never re-enters the main
  * context. So it sits on the session's line without being a step of it: no
  * "round trip n/m" of the turn, no point of the context line, never the
- * previous request of a Delta.
+ * previous request of a Delta. It is one of the side calls (utils/sideCall),
+ * the only one the USER starts and the only one with a thread.
  */
-import type { EventSummary, StatsItem, Usage } from '../types'
-import { formatTokens } from './format'
+import type { EventSummary } from '../types'
 import { isFailedRoundTrip } from './roundTrips'
+import { SIDE_CALLS, sideCallKind, sideCallReadTokens } from './sideCall'
 
 /** True for a side question (works on event summaries and on stats items). */
 export function isSideQuestion(e: { subkind?: string | null }): boolean {
-  return e.subkind === 'btw'
-}
-
-/** The round trips of the main line: everything but the side questions. */
-export function mainLine<T extends { subkind?: string | null }>(list: T[]): T[] {
-  return list.filter((e) => !isSideQuestion(e))
+  return sideCallKind(e) === 'btw'
 }
 
 /** Where a side question sits in the thread of its session. */
@@ -73,52 +69,8 @@ export function sideQuestionInput(earlier: number): string {
   return `the main context + ${earlier} earlier side question${earlier === 1 ? '' : 's'}`
 }
 
-/** "189.4k tokens, 188.4k from cache" — what the side question read. null for a
- * failed attempt, which carries no usage. */
-export function sideQuestionReadTokens(
-  usage: Pick<Usage, 'input_tokens' | 'cache_read_tokens' | 'cache_write_tokens'>,
-): string | null {
-  const read = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
-  if (!read) return null
-  return usage.cache_read_tokens > 0
-    ? `${formatTokens(read)} tokens, ${formatTokens(usage.cache_read_tokens)} from cache`
-    : `${formatTokens(read)} tokens, none from cache`
-}
+/** What the side question read (see ``sideCallReadTokens``). */
+export const sideQuestionReadTokens = sideCallReadTokens
 
 /** Fixed caption: true of every side question, whatever it asked. */
-export const SIDE_QUESTION_CAPTION =
-  'You asked this on the side (/btw): a separate call with no tools reads the whole conversation and answers once; the agent goes on as if nothing happened.'
-
-/**
- * Index, in the main line `stats`, of the round trip a side question branches
- * from: the last one that started before it. -1 when it came first.
- */
-export function branchIndex(main: Pick<StatsItem, 'ts_start'>[], ts: number | null): number {
-  let idx = -1
-  main.forEach((s, i) => {
-    if (s.ts_start != null && ts != null && s.ts_start <= ts) idx = i
-  })
-  return idx
-}
-
-/**
- * The request a round trip's Delta compares against: the latest earlier round
- * trip of the same session ON THE MAIN LINE. In time order the previous call
- * may be a side question, whose request is the main history plus the question:
- * against it the next main round trip would "lose" the question and the
- * thread, and its delta would read as a rewrite. A side question compares
- * against the main round trip it branched from, so its delta is what it adds:
- * the thread and the question. Compaction calls and failed attempts stay in:
- * they are requests of the main line.
- */
-export function previousOnMainLine<
-  T extends Pick<EventSummary, 'id' | 'kind' | 'subkind' | 'session_id' | 'ts_start'>,
->(events: T[], current: Pick<EventSummary, 'id' | 'session_id' | 'ts_start'>): T | null {
-  let best: T | null = null
-  for (const e of events) {
-    if (e.kind !== 'round_trip' || e.id === current.id || e.session_id !== current.session_id) continue
-    if (isSideQuestion(e) || (e.ts_start ?? 0) >= (current.ts_start ?? 0)) continue
-    if (!best || (e.ts_start ?? 0) > (best.ts_start ?? 0)) best = e
-  }
-  return best
-}
+export const SIDE_QUESTION_CAPTION = SIDE_CALLS.btw.caption
