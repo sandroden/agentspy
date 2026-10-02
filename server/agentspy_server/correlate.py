@@ -27,6 +27,10 @@ the rules described in `.okf/design/correlation.md`, in order of strength:
    prompt suggestion, the recap): same destination, flagged ``subkind`` =
    ``'btw'``/``'suggestion'``/``'recap'``, but its fingerprint is never
    registered — it reads the main line without becoming part of it.
+8. **Round trip overtaken by a prompt**: a round trip is recorded when its
+   stream ENDS; a prompt the user sends while it is streaming (which cuts it)
+   has already opened the next turn by then. The round trip keeps the turn of
+   the latest ``UserPromptSubmit`` that came before it STARTED.
 
 Known limits (MVP, they degrade without breaking):
 * Without any hook, all sessions are synthetic (``syn-<fingerprint[:12]>``)
@@ -165,6 +169,27 @@ class SessionState:
     has_hooks: bool = False
     fingerprints: set = field(default_factory=set)
     turn_ids: dict[str, int] = field(default_factory=dict)
+    # (ts, turn_index) of the latest UserPromptSubmit hooks, oldest first: the
+    # turn a round trip belongs to is the one open when it STARTED (rule 8).
+    # A few are enough — only a stream still open across a prompt looks back.
+    prompt_turns: list[tuple[float, int]] = field(default_factory=list)
+
+    def turn_at(self, ts: float | None) -> int:
+        """The turn that was open at ``ts``: the turn of the latest prompt sent
+        before it, else the current one (no prompt known before ``ts``)."""
+        if ts is not None:
+            for prompt_ts, turn in reversed(self.prompt_turns):
+                if prompt_ts <= ts:
+                    return turn
+        return self.turn_index
+
+    def note_prompt(self, ts: float | None) -> None:
+        if ts is not None:
+            self.prompt_turns = [*self.prompt_turns[-(_PROMPT_TURNS_KEPT - 1):], (ts, self.turn_index)]
+
+
+# How many (ts, turn) pairs of the latest prompts a session keeps (rule 8).
+_PROMPT_TURNS_KEPT = 4
 
 
 class Correlator:
@@ -267,6 +292,8 @@ class Correlator:
             if e.get("kind") == "hook":
                 st.has_hooks = True
                 if e.get("subkind") == self.runtime.hook_user_prompt:
+                    if isinstance(ti, int) and isinstance(e.get("ts_start"), (int, float)):
+                        st.prompt_turns = [*st.prompt_turns[-(_PROMPT_TURNS_KEPT - 1):], (e["ts_start"], ti)]
                     prompt = summary.get("prompt")
                     if isinstance(prompt, str):
                         st.last_user_text = prompt
@@ -470,10 +497,21 @@ class Correlator:
             if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id") and fp:
                 self.tool_use_to_fingerprint[block["id"]] = fp
 
+        # Rule 8: a round trip still streaming when the user sent a new prompt
+        # (C-x C-s, or Esc and a prompt) reaches us after that prompt has opened
+        # the next turn; it answered the previous one, and stays there. Measured
+        # on the live DB (2026-10-02): of every round trip of a hooked session
+        # only the one cut that way (rt 4289) started before its turn's prompt;
+        # the others start 0.09 s or more after it. Native turns (Codex) say
+        # their own turn.
+        turn_index = state.turn_ids.get(native_turn, state.turn_index)
+        if not native_turn and state.has_hooks:
+            turn_index = state.turn_at((record.get("timing") or {}).get("ts_start"))
+
         return {
             "session_id": session_id,
             "service_kind": identity.get("service_kind"),
-            "turn_index": state.turn_ids.get(native_turn, state.turn_index),
+            "turn_index": turn_index,
             "agent_id": state.agent_id,
             "parent_session_id": state.parent_session_id,
             "is_new_session": is_new_session,
@@ -486,7 +524,7 @@ class Correlator:
 
     # -- hook events ------------------------------------------------------
 
-    def correlate_hook(self, payload: dict, tag: str | None = None) -> dict:
+    def correlate_hook(self, payload: dict, tag: str | None = None, ts: float | None = None) -> dict:
         """Assigns/updates the session state starting from a hook event.
 
         ``payload`` is the hook JSON exactly as Claude Code sends it (via
@@ -557,6 +595,9 @@ class Correlator:
                 target.turn_index += 1
                 if native_turn:
                     target.turn_ids[native_turn] = target.turn_index
+                # when this turn opened: a round trip that started before it
+                # still belongs to the previous one (rule 8)
+                target.note_prompt(ts)
             prompt = payload.get("prompt")
             if isinstance(prompt, str):
                 target.last_user_text = prompt

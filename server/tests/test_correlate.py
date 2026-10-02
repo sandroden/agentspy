@@ -877,3 +877,59 @@ def test_automatic_side_call_fingerprint_is_not_restored_after_a_restart(tmp_pat
     other = correlator.correlate_round_trip(_rt("real-1", "sys-rewritten", "first prompt"))
     assert other["session_id"].startswith("syn-")
     store.close()
+
+
+def _hooked_rt(session_id, messages, ts_start):
+    return {
+        "timing": {"ts_start": ts_start},
+        "request": {
+            "headers": {"x-claude-code-session-id": session_id},
+            "body": {"system": "sys", "messages": messages},
+        },
+        "response": {"message": {"content": []}},
+    }
+
+
+def test_round_trip_overtaken_by_a_prompt_keeps_its_turn():
+    """Rule 8, the shape measured on rt 4289: a round trip is recorded when its
+    stream ends, and the prompt that cut it (sent while it was streaming) has
+    already opened the next turn. It answered the previous turn and stays there;
+    the next round trip, which carries the new prompt, opens the new one."""
+    corr = Correlator()
+    corr.correlate_hook(
+        {"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "first"}, ts=100.0
+    )
+    msgs = [{"role": "user", "content": "first"}]
+    assert corr.correlate_round_trip(_hooked_rt("s", msgs, 100.1))["session_id"] == "s"
+    # the second round trip starts streaming at 110; the user sends a prompt
+    # at 111.5; the cut stream reaches the collector at 113
+    corr.correlate_hook(
+        {"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "second"}, ts=111.5
+    )
+    cut = corr.correlate_round_trip(_hooked_rt("s", msgs, 110.0))
+    assert cut["turn_index"] == 1
+    after = corr.correlate_round_trip(
+        _hooked_rt("s", [*msgs, {"role": "user", "content": "second"}], 113.2)
+    )
+    assert after["turn_index"] == 2
+
+
+def test_rehydrated_correlator_still_knows_when_the_turn_opened(tmp_path):
+    """The prompts' timestamps come back from the snapshot (a light column), so
+    a cut stream recorded after a restart keeps its turn too."""
+    from agentspy_server.store import Store
+
+    store = Store(tmp_path / "rehy8.db")
+    store.upsert_session("s", started_at=100.0, ended_at=111.5, live=True)
+    for turn, ts in ((1, 100.0), (2, 111.5)):
+        store.insert_event(
+            session_id="s", kind="hook", subkind="UserPromptSubmit", turn_index=turn,
+            ts_start=ts, ts_end=ts,
+            payload={"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": f"p{turn}"},
+        )
+    snap = store.rehydration_snapshot(0.0)
+    corr = Correlator()
+    corr.rehydrate(snap["sessions"], snap["events"])
+    info = corr.correlate_round_trip(_hooked_rt("s", [{"role": "user", "content": "p1"}], 110.0))
+    assert info["session_id"] == "s"
+    assert info["turn_index"] == 1

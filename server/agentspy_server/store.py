@@ -376,6 +376,7 @@ class Store:
             # before the labels, like the compaction: no relabelling of the
             # sessions it empties
             self._migrate_side_calls_locked()
+            self._migrate_overtaken_round_trips_locked()
             self._migrate_service_labels_locked()
             self._migrate_policy_claude_md_locked()
             self._conn.commit()
@@ -937,6 +938,47 @@ class Store:
             )
         return counts
 
+    def _migrate_overtaken_round_trips_locked(self) -> int:
+        """Gives back to their turn the round trips a prompt overtook, lock
+        already taken: what the Correlator now does live (rule 8).
+
+        A round trip is recorded when its stream ENDS. A prompt the user sends
+        while it is streaming — which cuts it — has opened the next turn by
+        then, so the round trip took the new turn: measured on the live DB
+        (2026-10-02), rt 4289 of session 16d74db4, cut 1.5 s after it started
+        by the prompt that opened turn 5, read as "round trip 1/2" of turn 5
+        next to the very prompt that interrupted it. It answered turn 4.
+
+        Light columns only: a round trip that started before the first
+        ``UserPromptSubmit`` of its own turn takes the turn of the latest one
+        sent before it started. Idempotent — a fixed row no longer matches —
+        so no ``user_version`` level. Skipped by a runtime with native turns
+        (they name their own turn) and by one without a prompt hook.
+        """
+        prompt_hook = self.runtime.hook_user_prompt
+        if not prompt_hook or self.runtime.native_child_sessions:
+            return 0
+        latest_prompt_before = (
+            "SELECT h.turn_index FROM events h WHERE h.session_id = events.session_id"
+            " AND h.kind = 'hook' AND h.subkind = :hook AND h.turn_index IS NOT NULL"
+            " AND h.ts_start <= events.ts_start ORDER BY h.ts_start DESC, h.id DESC LIMIT 1"
+        )
+        cur = self._conn.execute(
+            f"UPDATE events SET turn_index = ({latest_prompt_before})"
+            " WHERE kind = 'round_trip' AND turn_index IS NOT NULL AND ts_start IS NOT NULL"
+            "  AND ts_start < (SELECT MIN(p.ts_start) FROM events p"
+            "   WHERE p.session_id = events.session_id AND p.kind = 'hook'"
+            "   AND p.subkind = :hook AND p.turn_index = events.turn_index)"
+            f"  AND ({latest_prompt_before}) < turn_index",
+            {"hook": prompt_hook},
+        )
+        if cur.rowcount:
+            logger.info(
+                "agentspy: %d round trips overtaken by a prompt given back to their turn",
+                cur.rowcount,
+            )
+        return cur.rowcount
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
@@ -1480,7 +1522,8 @@ class Store:
             self._ensure_summaries(where, ids)
             with self._lock:
                 erows = self._conn.execute(
-                    "SELECT e.session_id, e.kind, e.subkind, e.turn_index, s.summary AS summary"
+                    "SELECT e.session_id, e.kind, e.subkind, e.turn_index, e.ts_start,"
+                    " s.summary AS summary"
                     " FROM events e LEFT JOIN event_summaries s ON s.event_id = e.id"
                     f" WHERE {where} ORDER BY e.ts_start",
                     ids,

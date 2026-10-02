@@ -142,6 +142,24 @@ rules, in order of strength:
    brought in line by a one-shot startup migration
    ([schema](/interfaces/sqlite-schema.md), "Side-call migration").
 
+8. **Round trip overtaken by a prompt** — the proxy records a round trip
+   when its stream ENDS. A prompt the user sends while it is still
+   streaming (Claude Code cuts the stream: C-x C-s, or Esc and a prompt)
+   has advanced `turn_index` by then, so the cut round trip took the turn
+   it did not answer — measured, rt 4289 of session 16d74db4 read as
+   "round trip 1/2" of turn 5, next to the very prompt that interrupted
+   it. `SessionState.prompt_turns` keeps the `(ts, turn)` of the latest
+   `UserPromptSubmit` hooks (the hook's own `ts`, now passed to
+   `correlate_hook`) and, in a hooked session without native turns, a
+   round trip takes the turn open when it **started**
+   (`turn_at(timing.ts_start)`). Measured on the live DB (2026-10-02):
+   rt 4289 is the only round trip of a hooked session that started
+   before its turn's prompt; every other one starts 0.09 s or more after
+   it, so the rule moves nothing else. `rehydrate` restores the pairs
+   from the snapshot (`ts_start` is a light column) and a startup
+   migration fixes the rows recorded before
+   ([schema](/interfaces/sqlite-schema.md), "Overtaken round trips").
+
 # Degradation without hooks
 
 Synthetic sessions `syn-<fingerprint[:12]>` and heuristic turns: a new

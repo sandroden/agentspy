@@ -1444,3 +1444,29 @@ def test_policy_claude_md_migration_leaves_correct_rows_alone(tmp_path):
         assert store._migrate_policy_claude_md_locked() == 0
     assert _summaries(store)[both][1] == summary
     store.close()
+
+
+def test_overtaken_round_trip_migration_gives_it_back_to_its_turn(tmp_path):
+    """Recorded before rule 8: the round trip cut by a prompt sent while it was
+    streaming carries the turn that prompt opened. The migration, on light
+    columns, gives it the turn open when it started; the round trips after the
+    prompt, and a round trip with no prompt before it, stay where they are.
+    Idempotent."""
+    store = Store(tmp_path / "overtaken.db")
+    store.upsert_session("s", started_at=100.0, ended_at=120.0, live=False)
+    _hook(store, "s", "UserPromptSubmit", 1, 100.0)
+    _hook(store, "s", "UserPromptSubmit", 2, 111.5)
+    early = store.insert_event(session_id="s", kind="round_trip", turn_index=1, ts_start=90.0,
+                               ts_end=91.0, payload={"n": 0})
+    first = store.insert_event(session_id="s", kind="round_trip", turn_index=1, ts_start=100.1,
+                               ts_end=101.0, payload={"n": 1})
+    cut = store.insert_event(session_id="s", kind="round_trip", turn_index=2, ts_start=110.0,
+                             ts_end=113.0, payload={"n": 2})
+    after = store.insert_event(session_id="s", kind="round_trip", turn_index=2, ts_start=113.2,
+                               ts_end=118.0, payload={"n": 3})
+    with store._lock:
+        assert store._migrate_overtaken_round_trips_locked() == 1
+        assert store._migrate_overtaken_round_trips_locked() == 0
+        store._conn.commit()
+    turns = {i: _event_row(store, i)["turn_index"] for i in (early, first, cut, after)}
+    assert turns == {early: 1, first: 1, cut: 1, after: 2}

@@ -4,7 +4,7 @@ title: Ingest API (/ingest/*)
 description: Ingestion endpoints for Claude Code hook events and the MCP wrapper.
 resource: server/agentspy_server/ingest.py
 tags: [api, ingest, hooks, mcp]
-generated: { by: claude-code/claude-fable-5-1, at: 2026-09-21T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-02T00:00:00Z }
 ---
 
 Two POST endpoints on the [collector server](/components/collector-server.md).
@@ -14,7 +14,10 @@ Two POST endpoints on the [collector server](/components/collector-server.md).
 Receives `{ts, tag, payload}` from the
 [hook script](/components/hook-script.md). Flow:
 
-1. correlate via `correlate_hook` (see [correlation](/design/correlation.md));
+1. correlate via `correlate_hook(payload, tag, ts)` (see
+   [correlation](/design/correlation.md)): the hook's `ts` dates the
+   prompt that opens a turn, so a round trip still streaming when the
+   prompt was sent keeps the turn it answered (rule 8);
 2. handle the synthetic-session merge (`reassign_session` + broadcast
    `session_removed` on the [WebSocket](/interfaces/websocket.md));
 3. upsert the subagents' child sessions;

@@ -247,6 +247,21 @@ no longer candidates.
   Blind spot, as for the advisor: a side call recorded by an older
   collector after the level was set stays unflagged.
 
+# Overtaken round trips: turn fixed on light data
+
+`_migrate_overtaken_round_trips_locked` (store startup, after the
+side-call migration) brings the history in line with rule 8 of the
+[correlation](/design/correlation.md): a round trip that started before
+the first `UserPromptSubmit` of its own turn — a stream the user cut by
+sending a prompt, recorded when it ended — takes the turn of the latest
+prompt sent before it started. One `UPDATE` with correlated subqueries
+on `kind`, `subkind`, `turn_index`, `ts_start` (columns before
+`payload`): no payload, no `user_version` level — a fixed row no longer
+matches. Skipped by a runtime with native turns (Codex) or without a
+prompt hook. Measured on a `.backup` copy of the live DB (1 GB,
+2026-10-02): 1 row fixed (rt 4289, turn 5 → 4), ~0.13 s per start
+afterwards.
+
 # Organization CLAUDE.md: relabel on light data
 
 The CLAUDE.md artifacts in the summaries used to be labelled from the path

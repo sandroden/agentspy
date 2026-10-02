@@ -24,7 +24,7 @@ async def ingest_hook(request: Request) -> JSONResponse:
     tag = body.get("tag")
     ts = body.get("ts") or time.time()
 
-    info = correlator.correlate_hook(payload, tag)
+    info = correlator.correlate_hook(payload, tag, ts)
     session_id = info["session_id"]
     hook_name = payload.get("hook_event_name")
 
