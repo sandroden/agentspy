@@ -13,7 +13,7 @@
 import { computed } from 'vue'
 import { useSpyStore } from '../../stores/spy'
 import { formatDuration, formatTime, formatTokens } from '../../utils/format'
-import { SIDE_CALLS, sideCallKind } from '../../utils/sideCall'
+import { isInterruptedSideCall, SIDE_CALLS, sideCallKind } from '../../utils/sideCall'
 import type { EventSummary } from '../../types'
 
 const props = defineProps<{ event: EventSummary }>()
@@ -23,6 +23,8 @@ const spy = useSpyStore()
 const kind = computed(() => sideCallKind(props.event) ?? 'suggestion')
 const info = computed(() => SIDE_CALLS[kind.value])
 const failed = computed(() => props.event.status != null && props.event.status >= 400)
+/** dropped before the answer (HTTP 200, no usage): an attempt, not an empty call */
+const interrupted = computed(() => isInterruptedSideCall(props.event))
 const selected = computed(() => spy.selectedEventId === props.event.id)
 
 /** "70.5k (68.4k cached)": what it read, and how much the cache saved. */
@@ -61,7 +63,7 @@ function onClick() {
       <button
         type="button"
         class="auto-line"
-        :class="{ selected, error: failed }"
+        :class="{ selected, error: failed, interrupted }"
         :title="info.caption"
         @click="onClick"
       >
@@ -71,6 +73,10 @@ function onClick() {
         <template v-if="failed">
           <span class="status-badge">status {{ event.status }}</span>
           <span class="auto-text auto-text--failed">rejected by the API: Claude Code tries again</span>
+        </template>
+        <template v-else-if="interrupted">
+          <span class="status-badge status-badge--interrupted">interrupted</span>
+          <span class="auto-text auto-text--failed">closed before any answer: no usage reported</span>
         </template>
         <template v-else>
           <span v-if="read" class="auto-read" title="what it read: the whole main context (and how much of it came from the cache)"
@@ -82,7 +88,7 @@ function onClick() {
     </div>
 
     <div class="col col-tools">
-      <span v-if="!failed" class="auto-out" :title="info.out">→ {{ outShort }}</span>
+      <span v-if="!failed && !interrupted" class="auto-out" :title="info.out">→ {{ outShort }}</span>
     </div>
   </div>
 </template>
@@ -191,6 +197,17 @@ function onClick() {
 
 .auto-line.error {
   border-color: var(--danger);
+}
+
+/* an interrupted attempt: muted, not an error of the API */
+.auto-line.interrupted {
+  opacity: 0.75;
+  border-style: dotted;
+}
+
+.status-badge.status-badge--interrupted {
+  color: var(--text);
+  background-color: color-mix(in srgb, var(--muted) 25%, transparent);
 }
 
 .auto-badge {

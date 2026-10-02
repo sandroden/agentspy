@@ -301,6 +301,17 @@ cd frontend && npm run build    # vue-tsc + vite build → dist/ served on /ui
   recaps", a rejected attempt not counted), and a side call does not
   stretch the turn's duration (the recap fires ~3 minutes after the
   turn ended; the gap separator shows the pause instead).
+  An **interrupted** side call (`isInterruptedSideCall()`: HTTP 200 but
+  nothing read and no stop reason — the client closed the stream before
+  any answer, measured on suggestion 4292 of session 16d74db4, `usage: {}`)
+  is an attempt, not an empty call: the row shows an "interrupted" badge
+  and "closed before any answer: no usage reported" instead of the
+  snippet (which would fall back to the instruction), the DetailPanel says
+  how much it read is not known and "out: nothing", the turn does not
+  count it and the chart draws no mark for it (never a point at 0). The
+  test is on "nothing read" — input + cache, null or 0 alike — because
+  `api/client.normalizeUsage()` turns the null columns into 0 before the
+  components see them.
   `HookMarker` is the pill
   marker of a hook (visible only with the toggle on): it shows that
   Claude Code gave room for a reaction there (in the future: hooks that

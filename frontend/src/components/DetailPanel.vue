@@ -16,14 +16,15 @@ import { messageDelta } from '../utils/messageDelta'
 import { abbreviateModel } from '../utils/model'
 import { isSideQuestion, sideQuestionInput, sideQuestionThread } from '../utils/sideQuestion'
 import {
-  countSideCalls,
   isAutomaticSideCall,
+  isInterruptedSideCall,
   isSideCall,
   previousOnMainLine,
   SIDE_CALLS,
   sideCallCountParts,
   sideCallKind,
   sideCallReadTokens,
+  type SideCallCounts,
 } from '../utils/sideCall'
 import Collapsible from './detail/Collapsible.vue'
 import ContentBlock from './detail/ContentBlock.vue'
@@ -250,6 +251,7 @@ const autoSideCall = computed(() => {
     answer: answer || null,
     read: d.usage ? sideCallReadTokens(d.usage) : null,
     failed: d.status != null && d.status >= 400,
+    interrupted: isInterruptedSideCall(d),
   }
 })
 
@@ -316,7 +318,9 @@ const skippedSideCalls = computed(() => {
       (e.ts_start ?? 0) < (d.ts_start ?? 0)
   )
   if (!between.length) return null
-  const parts = sideCallCountParts(countSideCalls(between.map((e) => ({ ...e, status: null }))))
+  const byKind: SideCallCounts = { btw: 0, suggestion: 0, recap: 0 }
+  for (const e of between) byKind[sideCallKind(e) as keyof SideCallCounts]++
+  const parts = sideCallCountParts(byKind)
   return { count: between.length, text: parts.map((p) => p.text).join(' · ') }
 })
 
@@ -542,6 +546,10 @@ async function copyJson() {
               <p v-else-if="autoSideCall.failed" class="btw-q btw-q--failed">
                 Rejected by the API: Claude Code sends the same request again.
               </p>
+              <p v-else-if="autoSideCall.interrupted" class="btw-q btw-q--failed">
+                Interrupted: the stream was closed before any answer — HTTP 200, but no usage and no stop
+                reason were reported, so how much it read is not known.
+              </p>
               <dl class="btw-flow">
                 <dt>in</dt>
                 <dd>
@@ -549,7 +557,8 @@ async function copyJson() {
                   <template v-if="autoSideCall.read"> — {{ autoSideCall.read }}</template>
                 </dd>
                 <dt>out</dt>
-                <dd>{{ autoSideCall.info.out }}</dd>
+                <dd v-if="autoSideCall.interrupted">nothing — closed before any answer</dd>
+                <dd v-else>{{ autoSideCall.info.out }}</dd>
                 <dt>tools</dt>
                 <dd>
                   the main line's {{ tools.length }}, sent unchanged — the request is the main line's own, which
@@ -987,6 +996,7 @@ async function copyJson() {
   color: var(--muted);
   font-style: italic;
   font-weight: 400;
+  font-size: 0.82rem;
 }
 
 /* -- side question (/btw): the question and its data flow (Summary) -- */

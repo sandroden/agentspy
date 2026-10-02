@@ -21,7 +21,7 @@ type NullableUsage = {
   [K in keyof Usage]?: Usage[K] | null
 }
 
-function normalizeUsage(u: NullableUsage | null | undefined): Usage {
+export function normalizeUsage(u: NullableUsage | null | undefined): Usage {
   return {
     input_tokens: u?.input_tokens ?? 0,
     output_tokens: u?.output_tokens ?? 0,

@@ -50,6 +50,7 @@ import {
   branchIndex,
   mainLine,
   SIDE_CALLS,
+  isInterruptedSideCall,
   sideCallKind,
   type SideCallKind,
 } from '../../utils/sideCall'
@@ -140,7 +141,7 @@ const tailRoom = computed(() => {
   const main = mainOf(featured)
   const last = main.length ? main[main.length - 1].ts_start : null
   const n = featured.stats.filter(
-    (s) => sideCallKind(s) !== null && !isFailedRoundTrip(s) && branchIndex(main, s.ts_start) === main.length - 1 && last != null,
+    (s) => sideCallKind(s) !== null && !isFailedRoundTrip(s) && !isInterruptedSideCall(s) && branchIndex(main, s.ts_start) === main.length - 1 && last != null,
   ).length
   return n ? 4 + n * SIDE_STEP : 0
 })
@@ -300,8 +301,8 @@ const compactMarkers = computed(() => {
  * followed (the line's point) to a mark between it and the next one, at the
  * height of what they read. Several off the same round trip (a suggestion as
  * the turn ends, the recap minutes later) share that gap side by side, in time
- * order. Failed attempts carry no usage and are left out: the answered retry is
- * the one that read the context.
+ * order. Failed and interrupted attempts carry no usage and are left out: what
+ * they read is not known (an interrupted one is NOT a mark at 0).
  */
 interface SideMark {
   eventId: number
@@ -335,7 +336,7 @@ const sideMarks = computed<SideMark[]>(() => {
     featured.stats.map((s) => ({ id: s.event_id, kind: 'round_trip' as const, subkind: s.subkind ?? null, status: s.status, ts_start: s.ts_start })),
   )
   const calls = featured.stats
-    .filter((s) => sideCallKind(s) !== null && !isFailedRoundTrip(s))
+    .filter((s) => sideCallKind(s) !== null && !isFailedRoundTrip(s) && !isInterruptedSideCall(s))
     .map((s) => ({ s, kind: sideCallKind(s) as SideCallKind, i: branchIndex(main, s.ts_start) }))
   // how many share each gap, and the rank of each one in it (time order)
   const perGap = new Map<number, number>()

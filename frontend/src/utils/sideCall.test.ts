@@ -3,6 +3,7 @@ import {
   branchIndex,
   countSideCalls,
   isAutomaticSideCall,
+  isInterruptedSideCall,
   isSideCall,
   mainLine,
   previousOnMainLine,
@@ -11,6 +12,7 @@ import {
   sideCallKind,
   sideCallReadTokens,
 } from './sideCall'
+import { normalizeUsage } from '../api/client'
 import { landingRoundTrip } from './compaction'
 import { mechanicalCaption } from './caption'
 import { peakContext } from './usage'
@@ -78,6 +80,42 @@ describe('counts', () => {
     ])
     expect(sideCallCountParts({ btw: 0, suggestion: 0, recap: 1 }).map((p) => p.text)).toEqual(['🔁 1 recap'])
     expect(sideCallCountParts({ btw: 0, suggestion: 0, recap: 0 })).toEqual([])
+  })
+})
+
+describe('isInterruptedSideCall', () => {
+  // session 16d74db4: suggestion 4292 dropped by the client (HTTP 200, usage {}),
+  // 4298 answered; a main round trip cut by the user (4289) is not a side call
+  const raw = (input: number | null, cache: number | null = input) => ({
+    input_tokens: input, cache_read_tokens: cache, cache_write_tokens: input,
+  })
+
+  it('is a side call that read nothing and has no stop reason', () => {
+    expect(isInterruptedSideCall({ subkind: 'suggestion', status: 200, stop_reason: null, usage: raw(null) })).toBe(true)
+    expect(isInterruptedSideCall({ subkind: 'suggestion', status: 200, stop_reason: 'end_turn', usage: raw(506, 83627) })).toBe(false)
+    expect(isInterruptedSideCall({ subkind: null, status: 200, stop_reason: null, usage: raw(null) })).toBe(false)
+    expect(isInterruptedSideCall({ subkind: 'recap', status: 400, stop_reason: null, usage: raw(null) })).toBe(false)
+  })
+
+  it('holds on the usage as the components get it: normalized to 0 by api/client', () => {
+    const usage = normalizeUsage({ input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null })
+    expect(usage.input_tokens).toBe(0)
+    expect(isInterruptedSideCall({ subkind: 'suggestion', status: 200, stop_reason: null, usage })).toBe(true)
+  })
+
+  it('reads the stats shape too: no mark at 0 on the chart', () => {
+    expect(isInterruptedSideCall({ subkind: 'suggestion', status: 200, ...raw(null) })).toBe(true)
+    expect(isInterruptedSideCall({ subkind: 'suggestion', status: 200, ...raw(0) })).toBe(true)
+    expect(isInterruptedSideCall({ subkind: 'suggestion', status: 200, ...raw(506, 83627) })).toBe(false)
+  })
+
+  it('is not counted among the answers', () => {
+    const rt = (subkind: string, input: number, stop: string | null) => ({
+      kind: 'round_trip' as const, subkind, status: 200, stop_reason: stop,
+      usage: { input_tokens: input, output_tokens: 0, cache_read_tokens: input * 100, cache_write_tokens: 0 } as EventSummary['usage'],
+    })
+    expect(countSideCalls([rt('suggestion', 506, 'end_turn'), rt('suggestion', 0, null), rt('recap', 96, 'end_turn')]))
+      .toEqual({ btw: 0, suggestion: 1, recap: 1 })
   })
 })
 

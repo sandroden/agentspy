@@ -107,6 +107,40 @@ export const SIDE_CALLS: Record<SideCallKind, SideCallInfo> = {
   },
 }
 
+type TokenFields = {
+  input_tokens?: number | null
+  cache_read_tokens?: number | null
+  cache_write_tokens?: number | null
+}
+
+/**
+ * A side call the client dropped before the answer: HTTP 200, but the stream
+ * was closed early — no usage at all, no stop reason. Measured: suggestion
+ * 4292 of session 16d74db4 (2.5 s, `usage: {}`). Neither a failed call (the
+ * API did not refuse it) nor a call that read 0 tokens: what it read is simply
+ * not known, so it is drawn as an interrupted attempt and is not a point of
+ * any chart. The test is "nothing read" (input + cache, null or 0 alike —
+ * `api/client` turns the null columns into 0 before the components see them)
+ * and no stop reason: an answered side call always reads the whole context.
+ * Works on event summaries (`usage`) and on stats items (flat token fields,
+ * no stop reason there).
+ */
+export function isInterruptedSideCall(
+  e: TokenFields & {
+    subkind?: string | null
+    status?: number | null
+    stop_reason?: string | null
+    usage?: TokenFields | null
+  },
+): boolean {
+  if (!isSideCall(e) || isFailedRoundTrip({ status: e.status ?? null })) return false
+  // a shape carrying no token field at all says nothing: not interrupted
+  if (e.usage == null && !('input_tokens' in e)) return false
+  const u: TokenFields = e.usage ?? e
+  const read = (u.input_tokens ?? 0) + (u.cache_read_tokens ?? 0) + (u.cache_write_tokens ?? 0)
+  return read === 0 && !e.stop_reason
+}
+
 /** The round trips of the main line: everything but the side calls. */
 export function mainLine<T extends { subkind?: string | null }>(list: T[]): T[] {
   return list.filter((e) => !isSideCall(e))
@@ -115,14 +149,15 @@ export function mainLine<T extends { subkind?: string | null }>(list: T[]): T[] 
 export type SideCallCounts = Record<SideCallKind, number>
 
 /** Side calls per kind, a rejected attempt (HTTP >= 400, retried by Claude
- * Code) not counted: one question, suggestion or recap is one call. */
+ * Code) and an interrupted one (no answer) not counted: the count is of the
+ * answers. */
 export function countSideCalls(
-  events: Pick<EventSummary, 'kind' | 'subkind' | 'status'>[],
+  events: (Pick<EventSummary, 'kind' | 'subkind' | 'status'> & Partial<Pick<EventSummary, 'usage' | 'stop_reason'>>)[],
 ): SideCallCounts {
   const out: SideCallCounts = { btw: 0, suggestion: 0, recap: 0 }
   for (const e of events) {
     const k = e.kind === 'round_trip' ? sideCallKind(e) : null
-    if (k && !isFailedRoundTrip(e)) out[k]++
+    if (k && !isFailedRoundTrip(e) && !isInterruptedSideCall(e)) out[k]++
   }
   return out
 }

@@ -7,7 +7,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSpyStore } from '../stores/spy'
 import type { EventSummary, Session } from '../types'
-import { isSideCall, sideCallKind, type SideCallCounts } from '../utils/sideCall'
+import { isInterruptedSideCall, isSideCall, sideCallKind, type SideCallCounts } from '../utils/sideCall'
 import { isFailedRoundTrip } from '../utils/roundTrips'
 import Glossary from './timeline/Glossary.vue'
 import SessionSummaryBar from './timeline/SessionSummaryBar.vue'
@@ -189,8 +189,9 @@ const groups = computed<TimelineGroup[]>(() => {
     if (side) {
       // a branch off the turn, not one of its steps: own row, own count
       group.rows.push({ rowKind: 'event', event: e })
-      // a rejected attempt is retried: count the call once
-      if (!isFailedRoundTrip(e)) group.sideCalls[side]++
+      // a rejected attempt is retried, an interrupted one has no answer:
+      // the count is of the answers
+      if (!isFailedRoundTrip(e) && !isInterruptedSideCall(e)) group.sideCalls[side]++
     } else if (e.kind === 'round_trip') {
       group.rows.push({ rowKind: 'event', event: e })
       group.roundTrips++
