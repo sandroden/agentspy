@@ -9,7 +9,7 @@ reversible.
 - generate `~/.config/agentspy/hooks.json` from `hooks/settings-example.json`,
   substituting the real path of this checkout for the `/PATH/TO/agentspy`
   placeholder;
-- add a `claude-spy [tag]` function to your shell so a session is spied on with
+- add a `claude-spy [--spy-name tag] [claude args...]` function to your shell so a session is spied on with
   a single command.
 
 ```bash
@@ -19,7 +19,7 @@ bash install.sh          # or: chmod +x install.sh && ./install.sh
 
 cd agentspy && just up
 cd my-project-to-spy
-claude-spy my-tag
+claude-spy --spy-name my-tag
 ```
 
 On Windows:
@@ -33,11 +33,14 @@ On Windows:
 
 The generated function wraps a single `claude` invocation with everything
 needed to spy on it: it points `ANTHROPIC_BASE_URL` at the collector
-(`http://127.0.0.1:8082`), sets the tag on both channels
+(`http://127.0.0.1:8082`, or `$AGENTSPY_URL` if set), sets the tag on both channels
 (`ANTHROPIC_CUSTOM_HEADERS: x-agentspy-tag: <tag>` and `AGENTSPY_TAG`), clears
 `ANTHROPIC_API_KEY`, and loads the generated `hooks.json` with `--settings`.
-The tag argument defaults to `spy` when omitted (`claude-spy` == `claude-spy
-spy`).
+The tag is set with `--spy-name <tag>` (or `--spy-name=<tag>`) and defaults to
+`spy` when omitted. All other arguments are passed through to `claude`
+(e.g. `claude-spy --spy-name my-tag --resume`).
+The collector URL can be overridden with the optional `AGENTSPY_URL` environment
+variable (default `http://127.0.0.1:8082`).
 
 ## Flags
 
